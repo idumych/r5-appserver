@@ -34,7 +34,20 @@ static const uint32 kSpaces[] = { B_RGB32, B_RGB16, B_RGB15, B_CMAP8 };
 
 
 static void
+make_virtual_mode(display_mode* mode, uint32 width, uint32 height,
+	uint32 space, uint32 virtualWidth, uint32 virtualHeight);
+
+
+static void
 make_mode(display_mode* mode, uint32 width, uint32 height, uint32 space)
+{
+	make_virtual_mode(mode, width, height, space, width, height);
+}
+
+
+static void
+make_virtual_mode(display_mode* mode, uint32 width, uint32 height,
+	uint32 space, uint32 virtualWidth, uint32 virtualHeight)
 {
 	memset(mode, 0, sizeof(*mode));
 	mode->timing.pixel_clock = width * height * 60 / 1000;
@@ -47,8 +60,8 @@ make_mode(display_mode* mode, uint32 width, uint32 height, uint32 space)
 	mode->timing.v_sync_end = height + 2;
 	mode->timing.v_total = height + 3;
 	mode->space = space;
-	mode->virtual_width = width;
-	mode->virtual_height = height;
+	mode->virtual_width = virtualWidth;
+	mode->virtual_height = virtualHeight;
 	mode->flags = B_PARALLEL_ACCESS | B_HARDWARE_CURSOR;
 }
 
@@ -179,19 +192,48 @@ r5h_get_mode_list(display_mode* modes)
 }
 
 
+static uint32
+bytes_per_pixel(uint32 space)
+{
+	return space == B_CMAP8 ? 1 : space == B_RGB32 ? 4 : 2;
+}
+
+
+/*!	Checks mode and gives it our timing. The display size is one of
+	kModes; the virtual size may be larger, up to what the frame buffer
+	holds (BWindowScreen games page-flip with move_display_area). */
+static status_t
+check_mode(display_mode* mode)
+{
+	uint32 width = mode->timing.h_display, height = mode->timing.v_display;
+	uint32 virtualWidth = mode->virtual_width;
+	uint32 virtualHeight = mode->virtual_height;
+	if (width == 0 || height == 0) {
+		width = virtualWidth;
+		height = virtualHeight;
+	}
+	if (sShared == NULL || find_mode(width, height) < 0
+		|| !known_space(mode->space) || virtualWidth < width
+		|| virtualHeight < height
+		|| virtualWidth * bytes_per_pixel(mode->space)
+			> sShared->bytes_per_row
+		|| virtualHeight > sShared->size / sShared->bytes_per_row)
+		return B_BAD_VALUE;
+	make_virtual_mode(mode, width, height, mode->space, virtualWidth,
+		virtualHeight);
+	return B_OK;
+}
+
+
 static status_t
 r5h_propose_display_mode(display_mode* target, const display_mode* low,
 	const display_mode* high)
 {
-	fprintf(stderr, "r5host.accelerant: propose %ux%u space %#lx\n",
+	fprintf(stderr, "r5host.accelerant: propose %ux%u (%ux%u) space %#lx\n",
+		target->timing.h_display, target->timing.v_display,
 		target->virtual_width, target->virtual_height,
 		(unsigned long)target->space);
-	if (find_mode(target->virtual_width, target->virtual_height) < 0
-		|| !known_space(target->space))
-		return B_BAD_VALUE;
-	make_mode(target, target->virtual_width, target->virtual_height,
-		target->space);
-	return B_OK;
+	return check_mode(target);
 }
 
 
@@ -203,13 +245,15 @@ r5h_set_display_mode(display_mode* mode)
 		return B_NO_INIT;
 	fprintf(stderr, "r5host.accelerant: set %ux%u space %#lx\n",
 		mode->virtual_width, mode->virtual_height, (unsigned long)mode->space);
-	if (find_mode(mode->virtual_width, mode->virtual_height) < 0
-		|| !known_space(mode->space))
+	if (check_mode(mode) != B_OK)
 		return B_BAD_VALUE;
 	memset((uint8*)sShared + sShared->offset, 0, sShared->size);
 	sShared->space = mode->space;
-	sShared->width = mode->virtual_width;
-	sShared->height = mode->virtual_height;
+	sShared->display_x = sShared->display_y = 0;
+	sShared->virtual_width = mode->virtual_width;
+	sShared->virtual_height = mode->virtual_height;
+	sShared->width = mode->timing.h_display;
+	sShared->height = mode->timing.v_display;
 	return B_OK;
 }
 
@@ -219,8 +263,12 @@ r5h_get_display_mode(display_mode* mode)
 {
 	if (sShared == NULL)
 		return B_NO_INIT;
-	make_mode(mode, sShared->width, sShared->height,
-		sShared->space != 0 ? sShared->space : B_RGB32);
+	make_virtual_mode(mode, sShared->width, sShared->height,
+		sShared->space != 0 ? sShared->space : B_RGB32,
+		max_c(sShared->virtual_width, sShared->width),
+		max_c(sShared->virtual_height, sShared->height));
+	mode->h_display_start = sShared->display_x;
+	mode->v_display_start = sShared->display_y;
 	return B_OK;
 }
 
@@ -247,10 +295,19 @@ r5h_get_pixel_clock_limits(display_mode* mode, uint32* low, uint32* high)
 }
 
 
+/*!	Shows another part of the virtual screen; r5host reads from there. */
 static status_t
 r5h_move_display(uint16 x, uint16 y)
 {
-	return x == 0 && y == 0 ? B_OK : B_BAD_VALUE;
+	if (sShared == NULL)
+		return B_NO_INIT;
+	if (x + sShared->width > max_c(sShared->virtual_width, sShared->width)
+		|| y + sShared->height
+			> max_c(sShared->virtual_height, sShared->height))
+		return B_BAD_VALUE;
+	sShared->display_x = x;
+	sShared->display_y = y;
+	return B_OK;
 }
 
 

@@ -71,7 +71,7 @@ public:
 			return RefreshConverted(width, height, redraw) && same;
 		// Copy and redraw only the rows that changed: when R5 is idle,
 		// neither r5host nor Renku's app_server does any work.
-		const uint8* source = (const uint8*)fShared + fShared->offset;
+		const uint8* source = DisplayStart();
 		uint8* target = (uint8*)fBitmap->Bits();
 		int32 first = -1, last = -1;
 		for (uint32 y = 0; y < height; y++) {
@@ -101,7 +101,7 @@ public:
 			return false;
 		uint32 used = fSpace == B_CMAP8 ? width : width * 2;
 		used = (used + 15) & ~15;
-		const uint8* source = (const uint8*)fShared + fShared->offset;
+		const uint8* source = DisplayStart();
 		int32 first = -1, last = -1;
 		for (uint32 y = 0; y < height; y++) {
 			const uint8* from = source + y * rowBytes;
@@ -150,6 +150,16 @@ public:
 			b = (b << 3) | (b >> 2);
 			to[x] = 0xff000000 | (r << 16) | (g << 8) | b;
 		}
+	}
+
+	//!	The shown part of R5's virtual screen (move_display_area).
+	const uint8* DisplayStart() const
+	{
+		uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
+		uint32 bytes = space == B_CMAP8 ? 1 : space == B_RGB32 ? 4 : 2;
+		return (const uint8*)fShared + fShared->offset
+			+ fShared->display_y * fShared->bytes_per_row
+			+ fShared->display_x * bytes;
 	}
 
 	//!	Faster than Renku's memcmp, which goes byte by byte.

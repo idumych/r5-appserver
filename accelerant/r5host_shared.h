@@ -31,6 +31,10 @@ typedef struct r5host_shared {
 	uint32	space;
 	uint32	palette_serial;	/* incremented on each change */
 	uint8	palette[256 * 3];
+	/* The virtual screen (0: same as width/height) and the part shown,
+	   set by move_display_area. */
+	uint32	virtual_width, virtual_height;
+	uint32	display_x, display_y;
 } r5host_shared;
 
 /* Every R5 team maps the frame buffer area here (libr5shim), as R5 had it

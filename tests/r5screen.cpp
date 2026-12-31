@@ -4,7 +4,9 @@
  *
  * Runs in the R5 world: an R5 BWindowScreen takes the screen, bands of
  * colour go straight into its frame buffer for 4 seconds, then it quits.
- * usage: r5screen [8|32]   (bits per pixel, default 32)
+ * usage: r5screen [8|32] [flip]   (bits per pixel, default 32)
+ * flip: a 640x960 virtual screen, bands in the top half and stripes in
+ * the bottom one, shown in turn with MoveDisplayArea every second.
  * Build against R5 libbe and libgame:
  *   g++ -o r5screen tests/r5screen.cpp /boot/r5/lib/libbe.so \
  *       /boot/r5/lib/libgame.so
@@ -75,8 +77,28 @@ main(int argc, char** argv)
 	for (int i = 0; i < 50 && screen->CardInfo()->frame_buffer == NULL; i++)
 		snooze(100000);
 	snooze(500000);
-	draw(screen, depth);
-	snooze(4000000);
+	if (argc > 2 && strcmp(argv[2], "flip") == 0) {
+		status_t status = screen->SetFrameBuffer(640, 960);
+		printf("r5screen: SetFrameBuffer(640, 960): %s\n", strerror(status));
+		draw(screen, depth);
+		frame_buffer_info* info = screen->FrameBufferInfo();
+		uint8* bits = (uint8*)screen->CardInfo()->frame_buffer;
+		int bytes = depth / 8;
+		for (int y = 480; y < 960 && status == B_OK; y++) {
+			uint8* row = bits + y * info->bytes_per_row;
+			for (int x = 0; x < 640 * bytes; x++)
+				row[x] = (y / 40) & 1 ? 0xff : 0x40;
+		}
+		for (int i = 0; i < 4; i++) {
+			status = screen->MoveDisplayArea(0, (i & 1) ? 0 : 480);
+			printf("r5screen: MoveDisplayArea(0, %d): %s\n", (i & 1) ? 0 : 480,
+				strerror(status));
+			snooze(1000000);
+		}
+	} else {
+		draw(screen, depth);
+		snooze(4000000);
+	}
 	screen->Lock();
 	screen->BWindowScreen::Quit();
 	return 0;

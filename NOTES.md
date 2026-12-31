@@ -337,8 +337,9 @@ saw R5's /boot/home.
   BDirectWindow::SetFullScreen, not BWindowScreen); tests/r5screen.cpp (BWindowScreen, built with
   Renku headers, so it builds R5's object in a buffer and calls it non-virtually) works in 32 and 8
   bits, and the desktop comes back at 1024x768. No deadlock seen in this round (after ee28943).
-- Not done: move_display_area only accepts (0,0), and virtual size equals the display size, so
-  games that page-flip with MoveDisplayArea (virtual height 2x) will fail to set their mode.
+- Page flipping: the virtual size may exceed the display (up to the frame buffer's 5120-byte rows x
+  1024), and move_display_area sets display_x/y, from which r5host reads. `r5screen 32 flip`
+  (SetFrameBuffer 640x960, MoveDisplayArea) alternates its two halves.
 - debugger() called by R5 code (libmidi2) now writes /tmp/r5/crash-<program>-<team>.log and ends
   the team, as R5's debug_server did without a debugger; run-r5.sh starts midi_server.
 
