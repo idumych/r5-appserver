@@ -62,3 +62,12 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   with a common filter, R5 watch_node() and a live BQuery): entry created/removed/moved, stat and attr
   changed, device mounted/unmounted (BFS image), query entry created/removed, stop watching. Build:
   `g++ -o t tests/looptest.cpp /boot/r5/lib/libbe.so build/libr5shim.so` (R5 classes are declared by hand).
+
+## Installer (tools/r5setup.c, docs/INSTALL.md)
+- Finds the x86 BFS volume by its super block (byte 512 of the volume: magic1 0x42465331 LE at +32,
+  block_size at +40, num_blocks at +48), scanning 2048-byte blocks, or MODE1 sectors of a 2352-byte .bin
+  (BeOS_Tools.bin: sector 48658 = track 2). An offset or raw volume is extracted to `$R5_ROOT.cd.img`.
+- Renku's `mount -ro -t bfs FILE DIR` takes a regular file directly; diskimage register is only a fallback.
+- Tested in r5as4 (clean): .cue, raw device and mounted volume give identical trees. Against r5as's
+  hand-made /boot/r5 the only differences are newer libr5shim, the app_server's font settings files, and
+  apps/RealPlayer + home/CL-Amp, which r5setup retags too (the hand-made tree only retagged beos/).
