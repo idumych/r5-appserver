@@ -109,7 +109,8 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   changed ones, and polls at 8 Hz after a second without changes or input. Idle at 1024x768: r5host
   0.8%, Renku's app_server 0.1% of one CPU (full copies at 640x480 cost 1.8% + 3.8%). Dragging an R5
   window: 3.5% + 1.9%. R5's app_server: 0.1% idle, 1.1% dragging.
-- Mouse wheel scrolls R5 Tracker windows. Ctrl+C reaches R5 Terminal as a key, but doesn't interrupt:
+- Mouse wheel scrolls R5 Tracker windows. Control works (Ctrl+A in R5 Terminal's bash moves to the line
+  start). Ctrl+C reaches R5 Terminal, but doesn't interrupt:
   R5's stty -a shows isig/icanon/echo set, yet `cat` gets no echo, so R5's termios doesn't reach Renku's
   tty (shim side).
 - Clipboard: text/plain both ways. r5host watches Renku's be_clipboard and sends text to the port
