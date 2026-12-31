@@ -101,3 +101,41 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   that mode makes the app_server retry once and then crash, so it is accepted. Screen preferences pick another, which
   the app_server saves for the next boot. Closing the window kills every team whose args start with
   R5_ROOT/.
+
+## Kernel calls, boot, shutdown, crashes (shim/kernel.c, run-r5.sh, tests/smoke.sh)
+- R5 private non-VFS calls, signatures from call sites: `_kmap_pages_(addr, size)` (app_server
+  sam_thread_setR, libmedia: commit a stack before real-time use; touches pages), `_klock_memory_(addr,
+  size, flags)` (mlock; Renku has no user lock_memory), `_kgeneric_syscall_(2, buf, 0x1c)` (kdebug
+  frame buffer; ignored), `_kget_default_screen_info_(info[28])` (B_ERROR = no boot frame buffer, so
+  PickDevice scans /dev/graphics instead of using stub), `_kget_safemode_option_(name, buf, &len)`,
+  `_kapm_control_(2)` (refused), `_kshutdown_(bool reboot)` (never returns), `_kload_image_etc_(argc,
+  argv, env, errbuf, size)` (Tracker's LoaderErrorDetails), `_wprintf`/`_ksigactionvec_`/`_any_socket_*`
+  (R5 libnet internals; R5's libnet isn't used).
+- R5 libbe's setup_server_heaps clones the app_server heaps with B_BASE_ADDRESS 0xd0000000, 0xde000000,
+  0xdf000000: kernel space on 32-bit Renku, so every BApplication crashed in BBitmap::SetBits. The shim
+  turns B_BASE_ADDRESS hints >= 0x80000000 into B_ANY_ADDRESS (clone_area, create_area).
+- Name clashes: no R5 server port or thread searched by name clashes with Renku's ("picasso",
+  "_roster_port_", "_roster_thread_" are R5-only); "_input_server_event_loop_" exists in both, so
+  run-r5.sh waits for threads within the R5 team (`ps -a` parsed with awk; `ps -a TEAM` prints nothing).
+- Boot order as R5's Bootscript: app_server (thread "picasso"; first start scans fonts, up to 120 s),
+  registrar ("_roster_thread_"), the app_server then load_image()s input_server, then Tracker, Deskbar.
+  R5's environment from SetupEnvironment with real R5_ROOT paths (exec/runtime loader don't map paths).
+  LIBRARY_PATH must keep Renku's libroot ahead of R5's beos/system/lib/libroot.so (%A/lib last).
+- Shutdown DANGER: R5's registrar at shutdown unmount()s every volume and kill()s every team it sees
+  until it is gone; the first test killed Renku's Tracker, Deskbar and sshd. Now R5 programs see only
+  R5 teams (_get_next_team_info filtered to teams with libr5shim loaded), may kill/signal only those,
+  and mount/unmount are refused. _kshutdown_ kills the R5 teams and r5host; for restart it first forks
+  `sh $R5_BOOT` (run-r5.sh, which clears R5's environment) and waits for the child's exec (CLOEXEC
+  pipe) so it isn't killed with the shim's teams. Tested: R5 Deskbar "Shut Down", `shutdown`,
+  `shutdown -r`.
+- Packagefs mounts (system, config) are hidden from R5 (_kstatfs_ iteration, mount notifications).
+- Crashes: the shim installs SIGSEGV/SIGBUS/SIGILL/SIGFPE handlers, so Renku's debug_server isn't
+  called; report (registers, frame-pointer stack as image + offset) in /tmp/r5/crash-<prog>-<team>.log,
+  then the team dies. R5's registrar drops it from Deskbar; Tracker can be restarted with
+  `run-r5.sh beos/system/Tracker`. An app_server or registrar crash ends the world.
+  R5SHIM_DEBUGGER=1 restores the Debugger. tools/r5stack works on R5 teams for hangs.
+- tests/smoke.sh: start, 5 teams, screen not blank, Renku untouched, R5 shutdown, only R5 gone. Passes
+  on r5as2 (~15 s). Package path tested: r5world.hpkg from git HEAD, `pkgman install`, VM reset,
+  Renku Deskbar > Applications > "BeOS R5" brings up the R5 desktop (work/package-launch.png).
+  Dropping the hpkg into /boot/system/packages on r5as2 asked to update haiku from the repo instead
+  (that VM's haiku_devel is a different hrev than haiku); `pkgman install` was fine.
