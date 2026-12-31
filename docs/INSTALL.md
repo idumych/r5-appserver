@@ -4,7 +4,8 @@
 You need your own BeOS 5 (Personal or Pro, 5.0.3 x86). This project ships
 no Be files; `r5setup` builds the R5 world from your copy.
 
-Runs on 32-bit Renku (x86_gcc2h). About 450 MB free space during setup
+Runs on 32-bit Renku (x86_gcc2h), and on 64-bit Renku (x86_64) through
+`r5run` (see "64-bit Renku" below). About 450 MB free space during setup
 (the R5 tree is about 135 MB).
 
 ## 1. Install the package, or build
@@ -75,3 +76,21 @@ R5's own media_server, mixer and multi_audio add-on run in the R5 world.
 Its only sound card is "Renku sound" (the shim); `r5audio`, which
 run-r5.sh starts, plays it through Renku's media kit. R5 never sees
 Renku's sound hardware. Playback only: the card's input records silence.
+
+## 64-bit Renku
+
+On x86_64 every R5 program runs as an `r5run` process: R5's own binaries
+and libraries in 32-bit mode, with r5run doing what R5's kernel did.
+`r5host`, `r5audio`, `r5setup` and the launcher are 64-bit Renku
+programs; `r5host.accelerant` and `r5host_input` stay 32-bit R5 add-ons.
+It needs a kernel with Renku's 32-bit LDT segment support.
+
+From source: on 32-bit Renku `sh build.sh addons` builds the two add-ons
+(`sh tests/addon-deps.sh` checks they use only R5's libraries); copy them
+into `build/` on the x86_64 machine, then `sh build.sh`, `sh x64/build.sh`
+and, for the package, `sh packaging/build-hpkg.sh`.
+
+`r5setup` on x86_64 copies R5 and patches its app_server as above, and
+installs the add-ons, but makes no `lib` overlay and retags nothing:
+r5run loads R5's files as they are. `run-r5.sh` starts each R5 server as
+`r5run /boot/r5/beos/...`; `sh tests/smoke64.sh` checks a running world.
