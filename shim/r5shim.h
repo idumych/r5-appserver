@@ -17,6 +17,7 @@ const char* r5_root(void);
 	followed by '/' or the end, that name's length, else 0. The only list
 	of them in the shim. */
 size_t r5_top_name(const char* s);
+const char* r5_top_name_at(int i);
 
 /*!	snprintf of a path with two strings into buffer; "" if it doesn't fit,
 	so a cut path never names another file. Returns buffer. */
@@ -25,6 +26,13 @@ const char* r5_format_path(char* buffer, size_t size, const char* format,
 
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
 const char* r5_path(const char* path, char* buffer, size_t size);
+
+/*!	Maps an fd-relative R5 path (vfs.c): absolute ones through r5_path();
+	"home", "beos", ... relative to /boot's root become absolute (*fd -1). */
+const char* r5_map_at(int* fd, const char* path, char* buffer, size_t size);
+
+/*!	Whether (device, node) is the boot volume's root, /boot (vfs.c). */
+int r5_is_boot_root(dev_t device, ino_t node);
 
 /*!	Logs to stderr when R5SHIM_TRACE is set. */
 void r5_trace(const char* format, ...);

@@ -30,6 +30,7 @@
 #include "r5shim.h"
 
 
+
 /* Renku's syscalls (headers/private/system/syscalls.h). */
 extern int		_kern_open_entry_ref(dev_t device, ino_t inode,
 					const char* name, int openMode, int perms);
@@ -81,6 +82,14 @@ extern status_t	_kern_stop_watching(dev_t device, ino_t node, port_id port,
 					uint32 token);
 
 
+/* In r5run (x64/), these calls serve the emulated R5 kernel calls
+   (x64/r5fs.c): kept out of r5run's dynamic symbols, where they would
+   replace Renku libroot's _kstatfs_. */
+#ifdef R5_X64
+#pragma GCC visibility push(hidden)
+#endif
+
+
 #define R5_WATCH_MOUNT	0x10
 #define R5_LIVE_QUERY	0x01
 #define R5_OPEN_MASK	0x3fff	/* O_RDONLY .. O_NOTRAVERSE, as on Renku */
@@ -104,8 +113,8 @@ from_r5(const r5_stat* r5, struct stat* st)
 //	#pragma mark - paths
 
 
-static int
-is_boot_root(dev_t device, ino_t node)
+int
+r5_is_boot_root(dev_t device, ino_t node)
 {
 	static dev_t sDevice = -1;
 	static ino_t sNode = -1;
@@ -125,8 +134,8 @@ is_boot_root(dev_t device, ino_t node)
 	the boot volume's root (R5 libbe splits "/boot/home" into "/boot" and
 	"home") becomes the mapped absolute path, and *fd becomes -1.
 */
-static const char*
-map_at(int* fd, const char* path, char* buffer, size_t size)
+const char*
+r5_map_at(int* fd, const char* path, char* buffer, size_t size)
 {
 	char full[B_PATH_NAME_LENGTH];
 	struct stat st;
@@ -139,7 +148,7 @@ map_at(int* fd, const char* path, char* buffer, size_t size)
 		return path;
 	if (_kern_read_stat(*fd, *fd < 0 ? "." : NULL, true, &st, sizeof(st))
 			!= B_OK
-		|| !is_boot_root(st.st_dev, st.st_ino))
+		|| !r5_is_boot_root(st.st_dev, st.st_ino))
 		return path;
 
 	snprintf(full, sizeof(full), "/boot/%s", path);
@@ -216,7 +225,7 @@ _kopen_(int fd, const char* path, int openMode, int perms, int coe)
 		r5_set_protected_fd(result, r5_protected_fd(fd));
 		return result;
 	}
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	protect = r5_protected_entry(fd, path);
 	if (protect && writes(openMode))
 		return r5_refuse_write("open", path);
@@ -234,7 +243,7 @@ _kopen_vn_(dev_t device, ino_t node, const char* name, int openMode, int coe)
 	r5_trace("_kopen_vn_ %ld %Ld %s %#x", (long)device, node, name, openMode);
 	if (name == NULL)
 		return set_coe(_kern_open_dir_entry_ref(device, node, NULL), coe);
-	if (r5_top_name(name) && is_boot_root(device, node)) {
+	if (r5_top_name(name) && r5_is_boot_root(device, node)) {
 		char full[B_PATH_NAME_LENGTH], buffer[B_PATH_NAME_LENGTH];
 		snprintf(full, sizeof(full), "/boot/%s", name);
 		return finish_open(_kern_open(-1, r5_path(full, buffer,
@@ -256,7 +265,7 @@ int
 _kopendir_(int fd, const char* path, int coe)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	r5_trace("_kopendir_ %d %s", fd, path);
 	return set_coe(_kern_open_dir(fd, path), coe);
 }
@@ -266,7 +275,7 @@ int
 _kopen_attr_dir_(int fd, const char* path, int coe)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	return set_coe(_kern_open_attr_dir(fd, path, true), coe);
 }
 
@@ -375,7 +384,7 @@ status_t
 _kmkdir_(int fd, const char* path, int perms)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("mkdir", path);
 	return _kern_create_dir(fd, path, perms);
@@ -386,7 +395,7 @@ status_t
 _krmdir_(int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("rmdir", path);
 	return _kern_remove_dir(fd, path);
@@ -397,7 +406,7 @@ status_t
 _kunlink_(int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("unlink", path);
 	return _kern_unlink(fd, path);
@@ -408,8 +417,8 @@ status_t
 _krename_(int oldFD, const char* oldPath, int newFD, const char* newPath)
 {
 	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
-	oldPath = map_at(&oldFD, oldPath, buffer1, sizeof(buffer1));
-	newPath = map_at(&newFD, newPath, buffer2, sizeof(buffer2));
+	oldPath = r5_map_at(&oldFD, oldPath, buffer1, sizeof(buffer1));
+	newPath = r5_map_at(&newFD, newPath, buffer2, sizeof(buffer2));
 	if (r5_protected_entry(oldFD, oldPath))
 		return r5_refuse_write("rename", oldPath);
 	if (r5_protected_entry(newFD, newPath))
@@ -441,7 +450,7 @@ status_t
 _ksymlink_(const char* toPath, int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH], target[B_PATH_NAME_LENGTH];
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("symlink", path);
 	return _kern_create_symlink(fd, path, r5_path(toPath, target,
@@ -456,7 +465,7 @@ _kreadlink_(int fd, const char* path, char* buffer, size_t size)
 	char pathBuffer[B_PATH_NAME_LENGTH], link[B_PATH_NAME_LENGTH];
 	size_t length = sizeof(link) - 1;
 	status_t status;
-	path = map_at(&fd, path, pathBuffer, sizeof(pathBuffer));
+	path = r5_map_at(&fd, path, pathBuffer, sizeof(pathBuffer));
 	status = _kern_read_link(fd, path, link, &length);
 	if (status != B_OK)
 		return status;
@@ -471,7 +480,7 @@ _krstat_(int fd, const char* path, r5_stat* r5, int traverse)
 	char buffer[B_PATH_NAME_LENGTH];
 	struct stat st;
 	status_t status;
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	status = _kern_read_stat(fd, path, (traverse & 0xff) != 0, &st,
 		sizeof(st));
 	r5_trace("_krstat_ %d %s %d -> %#x", fd, path, traverse & 0xff, status);
@@ -487,7 +496,7 @@ _kwstat_(int fd, const char* path, const r5_stat* r5, int mask, int traverse)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	struct stat st;
-	path = map_at(&fd, path, buffer, sizeof(buffer));
+	path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 	r5_trace("_kwstat_ %d %s mask %#x mode %#o", fd, path, mask, r5->st_mode);
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("wstat", path);
@@ -509,7 +518,7 @@ _kstatfs_(dev_t device, int32* cookie, int fd, const char* path,
 			char buffer[B_PATH_NAME_LENGTH];
 			struct stat st;
 			status_t status;
-			path = map_at(&fd, path, buffer, sizeof(buffer));
+			path = r5_map_at(&fd, path, buffer, sizeof(buffer));
 			status = _kern_read_stat(fd, path, true, &st, sizeof(st));
 			if (status != B_OK)
 				return status;
@@ -648,6 +657,11 @@ _kstop_notifying_(port_id port, int32 token)
 //	#pragma mark - POSIX path calls R5 tools use
 
 
+/*	The shim's own: in r5run, R5's libroot does these through the calls
+	above. */
+#ifndef R5_X64
+
+
 
 /*!	A refused POSIX call: -1 with errno. */
 static int
@@ -726,3 +740,5 @@ symlink(const char* toPath, const char* path)
 	return ((int (*)(const char*, const char*))sReal)(
 		r5_path(toPath, target, sizeof(target)), path);
 }
+
+#endif	/* !R5_X64 */

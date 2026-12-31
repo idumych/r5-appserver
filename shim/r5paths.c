@@ -56,6 +56,15 @@ r5_top_name(const char* s)
 }
 
 
+/*!	R5's top directory number i (from 0), or NULL after the last. */
+const char*
+r5_top_name_at(int i)
+{
+	return i >= 0 && i < (int)(sizeof(kTopNames) / sizeof(kTopNames[0]))
+		? kTopNames[i] : NULL;
+}
+
+
 const char*
 r5_root(void)
 {
@@ -157,6 +166,26 @@ r5_trace(const char* format, ...)
 	vfprintf(stderr, format, args);
 	fputc('\n', stderr);
 	va_end(args);
+}
+
+
+/*!	R5's 60-byte struct stat from Renku's. */
+void
+r5_to_stat(const struct stat* st, r5_stat* r5)
+{
+	r5->st_dev = st->st_dev;
+	r5->st_ino = st->st_ino;
+	r5->st_mode = st->st_mode;
+	r5->st_nlink = st->st_nlink;
+	r5->st_uid = st->st_uid;
+	r5->st_gid = st->st_gid;
+	r5->st_size = st->st_size;
+	r5->st_rdev = st->st_rdev;
+	r5->st_blksize = st->st_blksize;
+	r5->r5_atime = st->st_atim.tv_sec;
+	r5->r5_mtime = st->st_mtim.tv_sec;
+	r5->r5_ctime = st->st_ctim.tv_sec;
+	r5->r5_crtime = st->st_crtim.tv_sec;
 }
 
 
