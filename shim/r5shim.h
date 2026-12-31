@@ -17,6 +17,11 @@ const char* r5_root(void);
 	followed by '/' or the end, that name's length, else 0. The only list
 	of them in the shim. */
 size_t r5_top_name(const char* s);
+
+/*!	Renku's own /boot/home, hidden by R5's, is /boot/renku-home to R5. */
+#define R5_RENKU_ALIAS	"renku-"
+size_t r5_renku_alias(const char* s);
+size_t r5_boot_name(const char* s);
 const char* r5_top_name_at(int i);
 
 /*!	snprintf of a path with two strings into buffer; "" if it doesn't fit,

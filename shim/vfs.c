@@ -144,7 +144,7 @@ r5_map_at(int* fd, const char* path, char* buffer, size_t size)
 		return NULL;
 	if (path[0] == '/')
 		return r5_path(path, buffer, size);
-	if (!r5_top_name(path))
+	if (!r5_boot_name(path))
 		return path;
 	if (_kern_read_stat(*fd, *fd < 0 ? "." : NULL, true, &st, sizeof(st))
 			!= B_OK
@@ -243,7 +243,7 @@ _kopen_vn_(dev_t device, ino_t node, const char* name, int openMode, int coe)
 	r5_trace("_kopen_vn_ %ld %Ld %s %#x", (long)device, node, name, openMode);
 	if (name == NULL)
 		return set_coe(_kern_open_dir_entry_ref(device, node, NULL), coe);
-	if (r5_top_name(name) && r5_is_boot_root(device, node)) {
+	if (r5_boot_name(name) && r5_is_boot_root(device, node)) {
 		char full[B_PATH_NAME_LENGTH], buffer[B_PATH_NAME_LENGTH];
 		snprintf(full, sizeof(full), "/boot/%s", name);
 		return finish_open(_kern_open(-1, r5_path(full, buffer,
