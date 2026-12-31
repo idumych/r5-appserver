@@ -45,7 +45,7 @@ main(int argc, char** argv)
 	}
 	player.SetHasData(true);
 	player.Start();
-	usleep((useconds_t)(atof(argv[4]) * 1000000));
+	snooze((bigtime_t)(atof(argv[4]) * 1000000));
 	player.Stop();
 	return 0;
 }
