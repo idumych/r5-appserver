@@ -77,8 +77,22 @@ r5_memcpy32:				/* memcpy_internal(dst, src, n) */
 	movl	16(%esp), %esi
 	movl	20(%esp), %ecx
 	movl	%edi, %eax
+	subl	%esi, %eax		/* dst above src and overlapping? */
+	cmpl	%ecx, %eax
+	jb	1f
+	movl	%edi, %eax
 	cld
 	rep movsb
+	popl	%esi
+	popl	%edi
+	ret
+1:	/* copy backwards, as memmove: R5 callers may rely on it */
+	movl	%edi, %eax
+	leal	-1(%esi,%ecx), %esi
+	leal	-1(%edi,%ecx), %edi
+	std
+	rep movsb
+	cld
 	popl	%esi
 	popl	%edi
 	ret

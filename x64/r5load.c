@@ -473,6 +473,42 @@ resolve(image* img, const char* name, int skipSelf, int* found,
 	uint32_t hash = elf_hash(name);
 	Elf32_Sym* sym;
 	uint32_t copy;
+	static int logFree = -1;
+	if (logFree < 0)
+		logFree = getenv("R5RUN_LOGFREE") != NULL;
+	if (logFree && strcmp(name, "free") == 0) {
+		/* debug: free() through a stub that logs its argument and caller,
+		   then jumps to libroot's free */
+		static uint32_t freeStub;
+		if (freeStub == 0) {
+			uint32_t real = 0;
+			for (int i = 0; i < sImageCount && real == 0; i++) {
+				if (strcmp(sImages[i]->leaf, "libroot.so") == 0) {
+					Elf32_Sym* sym = lookup_in(sImages[i], "free", hash);
+					if (sym != NULL)
+						real = sImages[i]->base + sym->st_value;
+				}
+			}
+			uint32_t page;
+			if (real != 0 && r5_create_low_area("r5run free log", 0x10000,
+					B_PAGE_SIZE, B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA,
+					&page) >= 0) {
+				uint8_t* code = (uint8_t*)r5_ptr(page);
+				uint8_t stub[] = { 0xb8, 0xf1, 0xff, 0, 0, 0xcd, 0x25,
+					0xe9, 0, 0, 0, 0 };
+				uint32_t relative = real - (page + 12);
+				memcpy(stub + 8, &relative, 4);
+				memcpy(code, stub, sizeof(stub));
+				freeStub = page;
+			}
+		}
+		if (freeStub != 0) {
+			*found = 1;
+			if (where)
+				*where = img;
+			return freeStub;
+		}
+	}
 	for (int i = 0; i < sOverrideCount; i++) {
 		if (strcmp(sOverrides[i].name, name) == 0) {
 			uint32_t stub = override_stub(i);

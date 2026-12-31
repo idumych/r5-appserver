@@ -149,8 +149,9 @@ int kobj_is_r5_team(team_id team);
 int kobj_may_touch_team(team_id team, const char* what);
 int kobj_may_touch_thread(thread_id thread, const char* what);
 
-/*	R5 path to Renku path: the fs agent's (shim/vfs.c). */
+/*	R5 path to Renku path and back: the fs agent's (shim/r5paths.c). */
 const char* r5_path(const char* path, char* buffer, size_t size);
+const char* r5_unmap_path(const char* path, char* buffer, size_t size);
 
 /*	R5's "kernel" areas (B_ANY_KERNEL_ADDRESS), from a pool every R5 team
 	maps at the same address (kobj_area.c). */

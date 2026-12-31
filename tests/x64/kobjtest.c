@@ -256,6 +256,23 @@ main(int argc, char** argv, char** envp)
 		&& strstr(teamInfo.args, "kobjtest") != NULL
 		&& strstr(teamInfo.args, "r5run") == NULL);
 	printf("     args \"%s\" argc %ld\n", teamInfo.args, teamInfo.argc);
+	CHECK("argv[0] and team args are R5 paths",
+		strncmp(argv[0], "/boot/r5/", 9) != 0
+		&& strncmp(teamInfo.args, "/boot/r5/", 9) != 0);
+	{
+		image_info image;
+		int32 imageCookie = 0;
+		int found = 0;
+		while (get_next_image_info(0, &imageCookie, &image) == B_OK) {
+			printf("     image %ld %s\n", (long)image.type, image.name);
+			if (image.type == B_APP_IMAGE)
+				found = strcmp(image.name, argv[0]) == 0;
+			if (strncmp(image.name, "/boot/r5/", 9) == 0)
+				found = 0;
+		}
+		CHECK("image names are R5 paths, the app's is argv[0]", found);
+		printf("     argv[0] %s\n", argv[0]);
+	}
 	count = 0;
 	cookie = 0;
 	while (get_next_team_info(&cookie, &teamInfo) == B_OK) {

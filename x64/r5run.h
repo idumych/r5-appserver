@@ -25,6 +25,9 @@ typedef struct r5_call {
 	uint32_t	number;		/* %eax at the int $0x25 */
 	uint32_t*	args;		/* the 32-bit stack words after the return address */
 	uint32_t	eax, edx;	/* results; edx only for 64-bit results */
+	int			set_st0;	/* nonzero: also return st0 in the x87 st(0)
+							   (a double result: is_computer_on_fire) */
+	double		st0;
 	/* core-private from here */
 	uint32_t	eip;		/* of the int $0x25 */
 	void*		context;	/* the host ucontext_t of the trap */

@@ -108,6 +108,29 @@ r5_syscall_name(uint32_t number)
 }
 
 
+/*!	Pushes value onto the interrupted code's x87 stack, as a function
+	returning a double leaves it. In the FXSAVE image of the context the
+	ST(i) are in stack order, 16 bytes each from byte 32; TOP is in the
+	status word; the abridged tag has a bit per physical register. */
+static void
+push_st0(ucontext_t* context, double value)
+{
+	uint8_t* fx = (uint8_t*)&context->uc_mcontext.fpu;
+	uint16_t* status = (uint16_t*)(fx + 2);
+	uint8_t* tag = fx + 4;
+	uint8_t* st = fx + 32;
+	memmove(st + 16, st, 7 * 16);
+	memset(st, 0, 16);
+	__asm__ volatile("fldl %1; fstpt %0" : "=m"(*(long double*)st)
+		: "m"(value));
+	unsigned top = ((*status >> 11) - 1) & 7;
+	*status = (uint16_t)((*status & ~(7 << 11)) | (top << 11));
+	*tag |= 1 << top;
+	/* XSTATE_BV bit 0: x87 state in use, so sigreturn loads it */
+	*(uint64_t*)(fx + 512) |= 1;
+}
+
+
 static void
 dispatch(ucontext_t* context)
 {
@@ -119,10 +142,34 @@ dispatch(ucontext_t* context)
 	call.edx = 0;
 	call.eip = (uint32_t)r->rip;
 	call.context = context;
+	call.set_st0 = 0;
+	call.st0 = 0;
 	r5_trap_count++;
 
 	call_entry* entry = call.number < R5_CALLS && sCalls != NULL
 		? &sCalls[call.number] : NULL;
+	static int heapDiff = -1;
+	static uint8_t* snapshot;
+	uint32_t heapStart = 0, heapSize = 0;
+	if (heapDiff < 0)
+		heapDiff = getenv("R5RUN_HEAPDIFF") != NULL;
+	if (heapDiff) {
+		/* debug: which calls change R5's heap ("heap" area), and where */
+		area_info info;
+		ssize_t cookie = 0;
+		while (get_next_area_info(0, &cookie, &info) == B_OK) {
+			if (strcmp(info.name, "heap") == 0
+				&& (uintptr_t)info.address < 0x100000000ull) {
+				heapStart = (uint32_t)(uintptr_t)info.address;
+				heapSize = info.size;
+				break;
+			}
+		}
+		if (heapSize != 0) {
+			snapshot = realloc(snapshot, heapSize);
+			memcpy(snapshot, r5_ptr(heapStart), heapSize);
+		}
+	}
 	if (entry != NULL && entry->fn != NULL) {
 		if (r5_trace_calls) {
 			char line[256];
@@ -148,6 +195,29 @@ dispatch(ucontext_t* context)
 		fprintf(stderr, "r5run: unimplemented R5 call %#x (%s) at %#x\n",
 			call.number, r5_syscall_name(call.number), call.eip);
 	}
+	if (heapDiff && heapSize != 0) {
+		area_info info;
+		area_id area = area_for(r5_ptr(heapStart));
+		uint32_t size = heapSize;
+		if (area >= 0 && get_area_info(area, &info) == B_OK
+			&& info.size < size)
+			size = info.size;
+		const uint8_t* now = (const uint8_t*)r5_ptr(heapStart);
+		for (uint32_t i = 0; i < size; i++) {
+			if (now[i] == snapshot[i])
+				continue;
+			uint32_t j = i;
+			while (j < size && (now[j] != snapshot[j] || (j + 16 < size
+					&& memcmp(now + j, snapshot + j, 16) != 0)))
+				j++;
+			fprintf(stderr, "[%d] heapdiff %s wrote %#x-%#x (%u bytes)\n",
+				(int)find_thread(NULL), r5_syscall_name(call.number),
+				heapStart + i, heapStart + j, j - i);
+			i = j;
+		}
+	}
+	if (call.set_st0)
+		push_st0(context, call.st0);
 	r->rax = call.eax;
 	r->rdx = call.edx;
 	r->rip = (uint32_t)(r->rip + 2);
@@ -661,6 +731,14 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 	if (sig == SIGILL && tail->trap_number == 13
 		&& r5_check_range(eip, 2, 0) == 0 && op[0] == 0xcd) {
 		if (op[1] == 0x25) {
+			if ((uint32_t)r->rax == 0xfff1) {
+				/* R5RUN_LOGFREE's stub: free(ptr) from the caller */
+				uint32_t* sp = (uint32_t*)r5_ptr((uint32_t)r->rsp);
+				fprintf(stderr, "[%d] free(%#x) from %#x\n",
+					(int)find_thread(NULL), sp[1], sp[0]);
+				r->rip = eip + 2;
+				return;
+			}
 			if ((uint32_t)r->rax == R5RUN_SIGRETURN)
 				r5_sigreturn(context);
 			else
