@@ -177,6 +177,56 @@ to_r5_address(const struct sockaddr_in* in, uint32 address,
 //	#pragma mark - sockets
 
 
+/*	R5's ICMP sockets give the ICMP message; Renku's raw ones give the IP
+	header too, which recv*() strip for these fds. */
+
+#define ICMP_FDS	1024
+
+static uint32 sIcmpFds[ICMP_FDS / 32];
+
+
+static int
+is_icmp(int fd)
+{
+	return fd >= 0 && fd < ICMP_FDS
+		&& (sIcmpFds[fd / 32] & (1u << (fd % 32))) != 0;
+}
+
+
+static void
+set_icmp(int fd, int icmp)
+{
+	if (fd < 0 || fd >= ICMP_FDS)
+		return;
+	if (icmp)
+		atomic_or((int32*)&sIcmpFds[fd / 32], 1u << (fd % 32));
+	else
+		atomic_and((int32*)&sIcmpFds[fd / 32], ~(1u << (fd % 32)));
+}
+
+
+/*!	recvfrom() for an ICMP fd: without the IP header. */
+static ssize_t
+recv_icmp(int fd, void* buffer, size_t size, int flags,
+	struct sockaddr* address, socklen_t* length)
+{
+	uint8 packet[65536];
+	ssize_t result = recvfrom(fd, packet, sizeof(packet), flags, address,
+		length);
+	size_t header;
+	if (result <= 0)
+		return result;
+	header = (packet[0] & 0xf) * 4;
+	if ((packet[0] >> 4) != 4 || header > (size_t)result)
+		header = 0;
+	result -= header;
+	if ((size_t)result > size)
+		result = size;
+	memcpy(buffer, packet + header, result);
+	return result;
+}
+
+
 static void
 net_socket(r5_call* call)
 {
@@ -200,7 +250,12 @@ net_socket(r5_call* call)
 			break;
 		default:				failed(call, EPROTONOSUPPORT); return;
 	}
-	posix(call, socket(family, type, protocol));
+	{
+		int fd = socket(family, type, protocol);
+		if (fd >= 0)
+			set_icmp(fd, protocol == IPPROTO_ICMP);
+		posix(call, fd);
+	}
 }
 
 
@@ -222,7 +277,12 @@ net_bind_connect(r5_call* call, int connecting)
 static void net_bind(r5_call* call) { net_bind_connect(call, 0); }
 static void net_connect(r5_call* call) { net_bind_connect(call, 1); }
 static void net_listen(r5_call* call) { posix(call, listen(SARG(0), SARG(1))); }
-static void net_closesocket(r5_call* call) { posix(call, close(SARG(0))); }
+static void
+net_closesocket(r5_call* call)
+{
+	set_icmp(SARG(0), 0);
+	posix(call, close(SARG(0)));
+}
 static void net_shutdown(r5_call* call) { posix(call, shutdown(SARG(0), SARG(1))); }
 
 
@@ -355,6 +415,11 @@ static void
 net_recv(r5_call* call)
 {
 	MEMORY(buffer, 1, ARG(2), 1, 0);
+	if (is_icmp(SARG(0))) {
+		posix(call, recv_icmp(SARG(0), buffer, ARG(2),
+			ARG(3) & R5_MSG_FLAGS, NULL, NULL));
+		return;
+	}
 	posix(call, recv(SARG(0), buffer, ARG(2), ARG(3) & R5_MSG_FLAGS));
 }
 
@@ -388,8 +453,8 @@ net_recvfrom(r5_call* call)
 	int error;
 	MEMORY(buffer, 1, ARG(2), 1, 0);
 	memset(&address, 0, sizeof(address));
-	result = recvfrom(SARG(0), buffer, ARG(2), ARG(3) & R5_MSG_FLAGS,
-		(struct sockaddr*)&address, &length);
+	result = (is_icmp(SARG(0)) ? recv_icmp : recvfrom)(SARG(0), buffer,
+		ARG(2), ARG(3) & R5_MSG_FLAGS, (struct sockaddr*)&address, &length);
 	if (result < 0) {
 		failed(call, errno);
 		return;

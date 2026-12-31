@@ -547,6 +547,7 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 	ssize_t read;
 	size_t used = 0;
 	int32 done = 0;
+	struct stat rootSt;
 	int i;
 
 	if (count <= 0)
@@ -559,8 +560,13 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		free(buffer);
 		return read;
 	}
-	if (boot)
+	if (boot) {
 		find_top_nodes();
+		/* R5_ROOT itself, /boot/r5, isn't part of R5's world */
+		if (_kern_read_stat(-1, r5_root(), false, &rootSt, sizeof(rootSt))
+				!= B_OK)
+			rootSt.st_ino = -1;
+	}
 	at = buffer;
 	for (i = 0; i < read; i++) {
 		struct dirent* entry = (struct dirent*)at;
@@ -568,6 +574,11 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		int64 node = entry->d_ino;
 		size_t length;
 		int top;
+		if (boot && entry->d_dev == rootSt.st_dev
+			&& entry->d_ino == rootSt.st_ino) {
+			at += entry->d_reclen;
+			continue;
+		}
 		if (boot && (top = top_named(entry->d_name)) >= 0
 			&& sTopNodes[top].device >= 0) {
 			device = sTopNodes[top].device;
@@ -583,6 +594,8 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		at += entry->d_reclen;
 	}
 	free(buffer);
+	if (done == 0 && read > 0)
+		return read_dir(fd, out, size, count, boot);
 
 	/* At the end, the R5 top directories Renku's /boot doesn't have. */
 	if (boot && read == 0) {
