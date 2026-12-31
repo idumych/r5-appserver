@@ -7,7 +7,9 @@
  * Build on the 32-bit VM with gcc 2.95 (it uses only calls R5's libroot
  * has; R5's own for _kshutdown_):
  *   gcc -O -o kobjtest tests/x64/kobjtest.c /boot/r5/beos/system/lib/libroot.so
- * Run on 64-bit Renku: r5run /path/to/kobjtest
+ * Run on 64-bit Renku: R5ENV_KOBJTEST_VAR=yes
+ *   R5ENV_LIBRARY_PATH=/boot/beos/system/lib R5ENV_PATH=/bin
+ *   r5run /path/to/kobjtest
  * "kobjtest shutdown" (by hand) ends the whole R5 world.
  * Prints one line per check, "ok" or "FAIL", and exits with the failures.
  */
@@ -188,8 +190,22 @@ test_cross_team(const char* self)
 }
 
 
+/*!	The value of name in env (main()'s envp, so it doesn't depend on
+	libroot's environ). */
+static const char*
+env_value(char** env, const char* name)
+{
+	size_t length = strlen(name);
+	for (; env != NULL && *env != NULL; env++) {
+		if (strncmp(*env, name, length) == 0 && (*env)[length] == '=')
+			return *env + length + 1;
+	}
+	return NULL;
+}
+
+
 int
-main(int argc, char** argv)
+main(int argc, char** argv, char** envp)
 {
 	thread_id thread;
 	status_t result;
@@ -217,6 +233,10 @@ main(int argc, char** argv)
 		extern status_t _kshutdown_(int reboot);
 		_kshutdown_(false);
 		return 99;
+	}
+	if (argc > 1 && strcmp(argv[1], "env") == 0) {
+		const char* value = env_value(envp, "KOBJTEST_VAR");
+		return value != NULL && strcmp(value, "yes") == 0 ? 0 : 3;
 	}
 	if (argc > 1 && strcmp(argv[1], "exec") == 0) {
 		/* R5's path, mapped into the R5 world */
@@ -400,6 +420,16 @@ main(int argc, char** argv)
 			team > 0 && wait_for_thread(team, &result) == B_OK
 			&& result == 7);
 		printf("     exec'd team's status %ld\n", (long)result);
+		/* run with KOBJTEST_VAR=yes and an R5 LIBRARY_PATH, which would
+		   break r5run itself if the child got it as its own */
+		if (env_value(envp, "KOBJTEST_VAR") != NULL) {
+			args[1] = "env";
+			team = load_image(2, args, (const char**)envp);
+			resume_thread(team);
+			CHECK("load_image passes the R5 environment, not as r5run's",
+				team > 0 && wait_for_thread(team, &result) == B_OK
+				&& result == 0);
+		}
 		args[0] = "true";	/* a bare name: R5's PATH */
 		args[1] = NULL;
 		team = load_image(1, args, (const char**)environ);

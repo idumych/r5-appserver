@@ -854,6 +854,39 @@ become_tty_session_leader(void)
 }
 
 
+/*!	The environment a new r5run (or Renku program) runs with: r5run's own
+	(Renku's LIBRARY_PATH and so on; R5's would break Renku's
+	runtime_loader), with the R5 team's environment added as R5ENV_<entry>,
+	which the new r5run gives its R5 team. Frees r5env. */
+static char**
+host_env(char** r5env)
+{
+	char** env;
+	int hostCount = 0, r5Count = 0, i, n = 0;
+	for (i = 0; environ[i] != NULL; i++)
+		hostCount++;
+	while (r5env[r5Count] != NULL)
+		r5Count++;
+	env = (char**)calloc(hostCount + r5Count + 1, sizeof(char*));
+	if (env == NULL) {
+		free_vector(r5env);
+		return NULL;
+	}
+	for (i = 0; i < hostCount; i++) {
+		if (strncmp(environ[i], "R5ENV_", 6) != 0)
+			env[n++] = strdup(environ[i]);
+	}
+	for (i = 0; i < r5Count; i++) {
+		size_t length = strlen(r5env[i]) + 7;
+		env[n] = (char*)malloc(length);
+		if (env[n] != NULL)
+			snprintf(env[n++], length, "R5ENV_%s", r5env[i]);
+	}
+	free_vector(r5env);
+	return env;
+}
+
+
 static thread_id
 start_program(r5_call* call, int32 argc, uint32 argvAddr, uint32 envAddr)
 {
@@ -869,6 +902,11 @@ start_program(r5_call* call, int32 argc, uint32 argvAddr, uint32 envAddr)
 	if (count < 0) {
 		free_vector(env);
 		return count;
+	}
+	env = host_env(env);
+	if (env == NULL) {
+		free_vector(argv);
+		return B_NO_MEMORY;
 	}
 	env = add_setsid(env, &session);
 	trap_free_mask(call, &mask);
@@ -930,6 +968,12 @@ KOBJ_CALL(_kexec_image_)
 	if (count < 0) {
 		free_vector(env);
 		r5_return(call, count);
+		return;
+	}
+	env = host_env(env);
+	if (env == NULL) {
+		free_vector(argv);
+		r5_return(call, B_NO_MEMORY);
 		return;
 	}
 	trap_free_mask(call, &mask);
