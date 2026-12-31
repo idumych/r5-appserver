@@ -354,3 +354,20 @@ getpid(void)
 		real = (pid_t (*)(void))dlsym(RTLD_NEXT, "getpid");
 	return real();
 }
+
+
+//	#pragma mark - libnet
+
+
+/*!	R5 libnet's _start_thread(function, name, data), imported by PoorMan:
+	runs function(data) on a started thread (B_NORMAL_PRIORITY) and returns
+	its id. R5's keeps a pool of finished threads for reuse; a new thread
+	each time behaves the same for the caller. */
+thread_id
+_start_thread(thread_func function, const char* name, void* data)
+{
+	thread_id thread = spawn_thread(function, name, B_NORMAL_PRIORITY, data);
+	if (thread >= 0)
+		resume_thread(thread);
+	return thread;
+}
