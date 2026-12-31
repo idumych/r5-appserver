@@ -94,5 +94,62 @@ r5_memset32:				/* memset_internal(dst, c, n) */
 	popl	%edi
 	ret
 r5_kernel32_end:
+
+/* r5run --selftest-fast: the same loop as r5_selftest32, but each call
+   is a far call into 64-bit code (no fault, no signal): an experiment in
+   what a trap-free path would cost. The far pointer {offset, 0x2b} is at
+   the copy's start + 0xf8 (filled in by r5_selftest_fast). */
+	.globl r5_fasttest32, r5_fasttest32_end
+r5_fasttest32:
+	call	9f
+9:	popl	%ebx
+	movl	$0, %ecx
+	movl	$0, %esi
+1:	pushl	%ecx
+	pushl	$41
+	call	2f
+	addl	$4, %esp
+	popl	%ecx
+	movl	%eax, %esi
+	incl	%ecx
+	cmpl	%ecx, %fs:0
+	ja	1b
+	pushl	%esi
+	pushl	$0
+	movl	$0x7ffe, %eax
+	int	$0x25
+	ud2
+2:	movl	$0x7fff, %eax
+	lcall	*(0xf8 - (9b - r5_fasttest32))(%ebx)
+	ret
+r5_fasttest32_end:
 	.code64
+
+/* The 64-bit landing of that far call, copied below 4 GB (a 32-bit far
+   pointer can't reach r5run's own code). %fs still has R5's TLS base:
+   %fs:1008 holds this thread's host stack. Calls
+   uint64_t r5_fast_dispatch(uint32_t number, uint32_t* args), which gives
+   back %eax in the low half and the %fs selector in the high half. */
+	.globl r5_fastgate64, r5_fastgate64_end
+r5_fastgate64:
+	movl	%esp, %esp
+	movq	%rsp, %r10
+	movq	%fs:1008, %rsp
+	pushq	%r10
+	pushq	%rsi
+	pushq	%rdi
+	pushq	%rbx
+	movl	%eax, %edi
+	leaq	12(%r10), %rsi		/* CS:EIP of the lcall, the caller's return */
+	movabsq	$r5_fast_dispatch, %rax
+	call	*%rax
+	movq	%rax, %rdx
+	shrq	$32, %rdx
+	movw	%dx, %fs
+	popq	%rbx
+	popq	%rdi
+	popq	%rsi
+	popq	%rsp
+	lretl
+r5_fastgate64_end:
 	.section .note.GNU-stack,"",@progbits
