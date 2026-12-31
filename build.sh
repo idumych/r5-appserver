@@ -32,7 +32,7 @@ g++ -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers/os/add
 gcc -O2 -Wall -o build/layoutcheck tests/layoutcheck.c
 [ "$1" = addons ] && exit 0
 
-gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c shim/tty.c shim/karea.c
+gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/r5paths.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c shim/tty.c shim/karea.c
 g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp -lbe
 gcc -O2 -Wall -o build/r5shot host/r5shot.c
 g++ -O2 -Wall -Wno-multichar -o build/r5audio media/r5audio.cpp -lbe -lmedia

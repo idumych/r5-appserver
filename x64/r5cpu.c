@@ -131,7 +131,13 @@ dispatch(ucontext_t* context)
 			for (int i = 0; i < entry->nargs && i < 8 && length < 200; i++)
 				length += snprintf(line + length, sizeof(line) - length, "%s%#x",
 					i ? ", " : "", call.args[i]);
-			fprintf(stderr, "%s)\n", line);
+			if (r5_trace_calls > 1) {
+				/* the caller: the return address under the args */
+				char where[160];
+				r5_describe_address(call.args[-1], where, sizeof(where));
+				fprintf(stderr, "%s) from %#x%s", line, call.args[-1], where);
+			} else
+				fprintf(stderr, "%s)\n", line);
 		}
 		entry->fn(&call);
 		if (r5_trace_calls)
@@ -429,8 +435,15 @@ r5_fork_child(void)
 			sSlotUsed[i] = 0;
 	}
 	sFreeAltCount = 0;
-	if (sCurrent != NULL)
+	if (sCurrent != NULL) {
 		sCurrent->id = find_thread(NULL);
+		/* A forked team starts with an empty LDT: the child's %fs
+		   selector needs its entry again before sigreturn loads it. */
+		set_tls_segment(sCurrent->slot);
+		uint32_t* tls = (uint32_t*)r5_ptr(sTlsBase
+			+ sCurrent->slot * TLS_BYTES);
+		tls[1] = (uint32_t)sCurrent->id;
+	}
 }
 
 
@@ -482,6 +495,13 @@ describe_context(char* text, int size, const char* what, const char* why,
 }
 
 
+/* kobj: ends the R5 world if the crashed team was one of its servers */
+__attribute__((weak)) void
+r5_team_crashed(void)
+{
+}
+
+
 void
 r5_crash(const char* why, void* opaque)
 {
@@ -498,17 +518,20 @@ r5_crash(const char* why, void* opaque)
 		write(fd, text, length);
 		close(fd);
 	}
+	r5_team_crashed();
 	_exit(128 + SIGSEGV);
 }
 
 
+uint32_t r5_stub_signal_handler(int sig, uint32_t* flags,
+	uint32_t* userData);
+
+
+/* kobj's replaces this; until then the minimal one of r5stubs.c */
 __attribute__((weak)) uint32_t
 r5_signal_handler(int sig, uint32_t* flags, uint32_t* userData)
 {
-	(void)sig;
-	*flags = 0;
-	*userData = 0;
-	return 0;
+	return r5_stub_signal_handler(sig, flags, userData);
 }
 
 
@@ -683,7 +706,7 @@ r5_cpu_init(const char* program)
 {
 	sProgram = program;
 	if (getenv("R5RUN_TRACE") != NULL)
-		r5_trace_calls = 1;
+		r5_trace_calls = atoi(getenv("R5RUN_TRACE")) > 1 ? 2 : 1;
 
 	/* The 32-bit stubs, and the TLS blocks */
 	uint32_t low;
@@ -715,8 +738,13 @@ r5_cpu_init(const char* program)
 	memset(&action, 0, sizeof(action));
 	action.sa_sigaction = trap_handler;
 	action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	sigemptyset(&action.sa_mask);
+	/* Other signals wait while an R5 call runs: they stay pending and
+	   come into 32-bit code right after sigreturn (a blocking call isn't
+	   interrupted by them, which R5 code rarely relied on). */
+	sigfillset(&action.sa_mask);
 	int traps[] = { SIGILL, SIGSEGV, SIGBUS, SIGFPE, SIGTRAP };
+	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
+		sigdelset(&action.sa_mask, traps[i]);
 	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
 		sigaction(traps[i], &action, NULL);
 	if (r5_trace_calls) {
@@ -802,4 +830,66 @@ r5_selftest(uint32_t count)
 	sSelftestCount = count;
 	sSelftestStart = system_time();
 	r5_enter32(sSelftest, thread->stack_end - 16, tls_selector(slot));
+}
+
+
+/* r5run --selftest-fast: what a trap-free call path would cost --------- */
+
+extern const unsigned char r5_fasttest32[], r5_fasttest32_end[],
+	r5_fastgate64[], r5_fastgate64_end[];
+static uint16_t sFastSelector;
+
+
+uint64_t r5_fast_dispatch(uint32_t number, uint32_t* args);
+
+uint64_t
+r5_fast_dispatch(uint32_t number, uint32_t* args)
+{
+	/* the host TLS back in the FS base: THREAD_SET_FS_BASE (3) */
+	uint64_t zero = 0;
+	_kern_generic_syscall("thread", 3, &zero, sizeof(zero));
+	r5_call call;
+	call.number = number;
+	call.args = args;
+	call.eax = (uint32_t)B_ERROR;
+	call.edx = 0;
+	call.eip = 0;
+	call.context = NULL;
+	if (number < R5_CALLS && sCalls[number].fn != NULL)
+		sCalls[number].fn(&call);
+	return call.eax | ((uint64_t)sFastSelector << 32);
+}
+
+
+void
+r5_selftest_fast(uint32_t count)
+{
+	r5_register_syscall(0x7fff, "selftest_add", 2, selftest_add);
+	r5_register_syscall(0x7ffe, "selftest_exit", 1, selftest_exit);
+	uint32_t low;
+	if (r5_create_low_area("r5run fast test", 0x10000, 2 * B_PAGE_SIZE,
+			B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA, &low) < 0)
+		_exit(1);
+	uint8_t* code = (uint8_t*)r5_ptr(low);
+	memcpy(code, r5_fasttest32, r5_fasttest32_end - r5_fasttest32);
+	memcpy(code + 0x100, r5_fastgate64, r5_fastgate64_end - r5_fastgate64);
+	uint32_t far[2] = { low + 0x100, CODE64 };
+	memcpy(code + 0xf8, far, 6);
+	int slot = alloc_slot();
+	r5_thread* thread = &sThreads[slot];
+	uint32_t stack;
+	thread->stack = r5_create_low_area("selftest_stack", 0xe0000000, 65536,
+		B_READ_AREA | B_WRITE_AREA, &stack);
+	thread->stack_base = stack;
+	thread->stack_end = stack + 65536;
+	become_r5_thread(thread);
+	uint32_t* tls = (uint32_t*)r5_ptr(sTlsBase + slot * TLS_BYTES);
+	tls[0] = count;
+	void* hostStack = malloc(65536);
+	uint64_t top = ((uintptr_t)hostStack + 65536) & ~15ull;
+	memcpy(&tls[1008 / 4], &top, 8);
+	sFastSelector = tls_selector(slot);
+	sSelftestCount = count;
+	sSelftestStart = system_time();
+	r5_enter32(low, thread->stack_end - 16, tls_selector(slot));
 }
