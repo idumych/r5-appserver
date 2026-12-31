@@ -131,6 +131,13 @@ push_st0(ucontext_t* context, double value)
 }
 
 
+/* kobj_stats.c: R5RUN_STATS counters */
+extern uint32_t* r5_call_counts;
+extern uint32_t r5_fast_find_thread_count;
+uint64_t r5_stats_now(void);
+void r5_stats_count(uint32_t number, uint64_t cycles);
+
+
 static void
 dispatch(ucontext_t* context)
 {
@@ -186,7 +193,12 @@ dispatch(ucontext_t* context)
 			} else
 				fprintf(stderr, "%s)\n", line);
 		}
-		entry->fn(&call);
+		if (r5_call_counts != NULL) {
+			uint64_t start = r5_stats_now();
+			entry->fn(&call);
+			r5_stats_count(call.number, r5_stats_now() - start);
+		} else
+			entry->fn(&call);
 		if (r5_trace_calls)
 			fprintf(stderr, "[%d]   = %#x\n", (int)find_thread(NULL), call.eax);
 	} else if (entry == NULL || !entry->warned) {
@@ -747,6 +759,8 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 		}
 		if (op[1] == 0x26) {
 			/* find_thread(NULL)'s fast path (eax 1) */
+			if (r5_call_counts != NULL)
+				r5_fast_find_thread_count++;
 			r->rax = (uint32_t)find_thread(NULL);
 			r->rip = eip + 2;
 			return;
