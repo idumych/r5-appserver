@@ -2,11 +2,17 @@
 # R5 world on Renku
 
 Runs BeOS R5's own app_server, libbe, servers, Tracker and Deskbar on
-32-bit Renku OS (x86_gcc2h). The R5 desktop appears inside a Renku
-window. No R5 code is rewritten: a small shim library fills in the
-kernel calls R5 expects and Renku lacks, a host window stands in for
-the graphics card, and a short patch table moves the app_server's
-memory areas below Renku's kernel.
+Renku OS, 32-bit (x86_gcc2h) and 64-bit (x86_64). The R5 desktop appears
+inside a Renku window. No R5 code is rewritten:
+
+- On 32-bit Renku a small shim library fills in the kernel calls R5
+  expects and Renku lacks.
+- On 64-bit Renku each R5 program runs as an `r5run` process: R5's own
+  32-bit binaries and libraries, in the CPU's 32-bit compatibility mode,
+  with r5run doing what R5's kernel did (see "How it works on 64-bit").
+
+On both, a host window stands in for the graphics card, and a short patch
+table moves the app_server's memory areas below Renku's kernel.
 
 ![The R5 desktop in a Renku window](docs/screenshot.png)
 
@@ -18,18 +24,33 @@ into `/boot/r5` and patches your copy there.
 
 ## Install
 
-On 32-bit Renku, install the r5world package (or build it with
-`sh build.sh && sh packaging/build-hpkg.sh`), then once:
+Install the r5world package for your Renku (`x86_gcc2` or `x86_64`), then
+once:
 
     r5setup ~/BeOS_Tools.cue
 
 and start "BeOS R5" from the Deskbar's Applications menu.
 
+64-bit Renku needs a kernel with the Neo98 patches (32-bit LDT code
+segments and areas below 4 GB; RenkuOS/Source PRs #2251, #2259, #2266 and
+the rest of that set). They aren't in Renku yet; they will ship in a
+Power Renku respin. On a kernel without them r5run can't enter R5 code.
+
 Details and options: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Status
 
-Goal 1, the whole R5 desktop in a window:
+| | 32-bit Renku | 64-bit Renku |
+|---|---|---|
+| R5 desktop (app_server, registrar, input_server, Tracker, Deskbar) | works | works |
+| Keyboard and mouse | works | works |
+| Tracker windows, Be menu | works | works; Be menu entries need the link fix (below) |
+| Sound and MIDI (media_server, audio_server, midi_server) | works | works (test tones, MediaPlayer, MidiPlayer) |
+| Scripted acceptance sessions ([docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)) | passed | not yet run |
+| `tests/smoke.sh` / `tests/smoke64.sh` | all pass | all pass |
+| Package install, `r5setup` from the CD, "BeOS R5" from the Deskbar | works | works |
+
+Goal 1, the whole R5 desktop in a window. On 32-bit Renku:
 
 - Works: R5's app_server draws into the Renku window; registrar,
   input_server, Tracker and Deskbar start, about 6 seconds after "BeOS R5"
@@ -52,6 +73,42 @@ Goal 1, the whole R5 desktop in a window:
 - Only the BeOS 5.0.3 x86 app_server is known to the patch table;
   r5setup refuses any other.
 
+On 64-bit Renku the same desktop and servers run under r5run. Known gaps:
+
+- Be menu entries say "There was an error resolving the link" until R5's
+  absolute symlinks are rewritten (`x64/r5links.sh`, not yet merged here).
+- The app_server sometimes crashes at start (about 1 start in 11 in a
+  start/stop loop); starting again works. Being investigated.
+- If another R5 tree is on the same volume, R5's roster may start servers
+  from it (it finds apps by signature across the volume): keep one tree.
+- Each R5 kernel call costs about 2 µs (a trap through a signal handler);
+  the desktop feels normal, but call-heavy programs are slower than on
+  32-bit Renku. A faster route (a far call into r5run, about 0.4 µs) is
+  prototyped.
+- R5's net, print and mail servers are not started.
+
+## How it works on 64-bit
+
+`r5run` is a 64-bit Renku program that runs one R5 team:
+
+- It loads the R5 executable and its libraries (R5's own libroot.so,
+  libbe.so, ...) at fixed addresses below 4 GB, does their relocations and
+  symbol lookup, and runs their init routines, as R5's kernel loader did.
+- It puts a flat 32-bit code segment and a TLS data segment into the
+  team's LDT, sets `%fs` for R5's thread-local data, and jumps into the
+  R5 program in 32-bit mode.
+- R5's libroot makes every kernel call with `int $0x25`. On Renku that
+  traps; r5run's signal handler takes the call number and arguments from
+  the R5 stack, does the call with Renku's own ports, semaphores, areas,
+  threads and files (mapping R5 paths to the R5 tree), and resumes the R5
+  code with the result.
+- R5 threads (spawn_thread) are Renku threads that enter 32-bit code the
+  same way. A crash in R5 code ends that R5 team with a report in
+  `/tmp/r5`, like the Debugger would on R5.
+
+The 32-bit entry code builds on what the Neo98 port showed works on this
+kernel.
+
 ## What R5 programs may change
 
 R5 programs work in their own tree (`/boot/r5`: R5's `/boot/home`,
@@ -65,9 +122,10 @@ disk devices. Details: the "R5 programs and Renku's files" section of
 [NOTES.md](NOTES.md).
 
 This guards against R5 code's own writes; it is not a sandbox. A Renku
-program started from the R5 world runs without the shim and may do
-anything the user may: an R5 shell whose PATH reaches /boot/system/bin
-runs Renku's mkdir, which can write in /boot/system.
+program started from the R5 world runs without the shim (or, on 64-bit,
+outside r5run) and may do anything the user may: an R5 shell whose PATH
+reaches /boot/system/bin runs Renku's mkdir, which can write in
+/boot/system. On 64-bit r5run's file calls keep the same rules.
 
 Goal 2, R5 apps as seamless windows on the Renku desktop, comes later.
 

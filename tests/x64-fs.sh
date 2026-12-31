@@ -8,7 +8,7 @@
 # `cd /boot && unzip -qo r5.zip` on this one. Works in
 # $R5_ROOT/home/x64-fs-test and removes it at the end.
 
-R=${1:-build/r5run}
+R=$(cd "$(dirname "${1:-build/r5run}")" && pwd)/$(basename "${1:-build/r5run}")
 ROOT=${R5_ROOT:-/boot/r5}
 B=$ROOT/beos/bin
 T=$ROOT/home/x64-fs-test

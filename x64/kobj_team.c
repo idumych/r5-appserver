@@ -1614,6 +1614,9 @@ KOBJ_CALL(is_computer_on)
 	gets whatever st(0) held. */
 KOBJ_CALL(is_computer_on_fire)
 {
+	/* R5 returns a double, in st(0) */
+	call->set_st0 = 1;
+	call->st0 = 0;
 	r5_return(call, 0);
 }
 

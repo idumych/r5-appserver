@@ -8,7 +8,8 @@
  *     r5run --selftest [calls]     32-bit entry and trap test, trap cost
  *
  * $R5_ROOT (default /boot/r5) is R5's /boot. If R5ENV_* variables are set,
- * the R5 team's environment is those, without the prefix; else r5run's own.
+ * the R5 team's environment is those, without the prefix; else r5run's own,
+ * with R5's PATH and without Renku's PWD.
  * R5RUN_TRACE=1 logs every R5 kernel call.
  */
 #include "r5run.h"
@@ -110,8 +111,14 @@ main(int argc, char** argv)
 	char** r5env = malloc(sizeof(char*) * (envCount + 1));
 	int r5envc = 0;
 	for (char** e = environ; *e; e++) {
-		if (!prefixed)
-			r5env[r5envc++] = *e;
+		if (!prefixed) {
+			/* Renku's PATH names Renku's programs: R5 gets its own */
+			if (strncmp(*e, "PATH=", 5) == 0)
+				r5env[r5envc++] = "PATH=.:/boot/home/config/bin:/boot/beos/bin"
+					":/boot/beos/apps:/boot/beos/preferences:/boot/apps";
+			else if (strncmp(*e, "PWD=", 4) != 0)	/* a Renku path */
+				r5env[r5envc++] = *e;
+		}
 		else if (strncmp(*e, "R5ENV_", 6) == 0)
 			r5env[r5envc++] = *e + 6;
 	}
