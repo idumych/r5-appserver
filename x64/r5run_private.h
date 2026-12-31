@@ -19,6 +19,7 @@ int r5_cpu_init(const char* program);
 void r5_run_main(uint32_t entry, uint32_t argc, uint32_t argv, uint32_t envp)
 	__attribute__((noreturn));
 void r5_selftest(uint32_t count) __attribute__((noreturn));
+void r5_selftest_fast(uint32_t count) __attribute__((noreturn));
 void r5_enter32(uint32_t eip, uint32_t esp, uint32_t fsSelector)
 	__attribute__((noreturn));
 extern const unsigned char r5_selftest32[], r5_selftest32_end[];

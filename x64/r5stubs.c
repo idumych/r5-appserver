@@ -13,6 +13,7 @@
 #include <OS.h>
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -305,9 +306,78 @@ stub_wait_for_thread(r5_call* call)	/* wait_for_thread(thread, &status) */
 }
 
 
+static void
+stub_snooze(r5_call* call)		/* snooze(bigtime_t) */
+{
+	call->eax = (uint32_t)snooze(ARG(0) | ((bigtime_t)ARG(1) << 32));
+}
+
+
+/* Minimal R5 signals: R5's struct sigaction is { handler, mask, flags,
+   userdata }, 4 bytes each. kobj's fuller version replaces these and
+   r5_signal_handler (weak in r5cpu.c). */
+static uint32_t sR5Actions[64][4];
+
+
+__attribute__((weak)) uint32_t
+r5_stub_signal_handler(int sig, uint32_t* flags, uint32_t* userData)
+{
+	if (sig <= 0 || sig >= 64)
+		return 0;
+	*flags = sR5Actions[sig][2];
+	*userData = sR5Actions[sig][3];
+	return sR5Actions[sig][0];
+}
+
+
+static void
+stub_sigaction(r5_call* call)	/* __sigaction(sig, act, oldAct) */
+{
+	int sig = (int)ARG(0);
+	if (sig <= 0 || sig >= 64 || sig == SIGKILL || sig == SIGSTOP) {
+		call->eax = (uint32_t)-1;
+		return;
+	}
+	if (ARG(2) != 0)
+		memcpy(r5_ptr(ARG(2)), sR5Actions[sig], 16);
+	if (ARG(1) != 0) {
+		memcpy(sR5Actions[sig], r5_ptr(ARG(1)), 16);
+		uint32_t handler = sR5Actions[sig][0];
+		int trap = sig == SIGILL || sig == SIGSEGV || sig == SIGBUS
+			|| sig == SIGFPE || sig == SIGTRAP;
+		if (!trap) {
+			struct sigaction action;
+			memset(&action, 0, sizeof(action));
+			if (handler == 0)
+				action.sa_handler = SIG_DFL;
+			else if (handler == 1)
+				action.sa_handler = SIG_IGN;
+			else {
+				action.sa_sigaction
+					= (void (*)(int, siginfo_t*, void*))r5_host_signal;
+				action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+			}
+			sigaction(sig, &action, NULL);
+		}
+	}
+	call->eax = 0;
+}
+
+
+static void
+stub_kill(r5_call* call)		/* __kill(pid, sig) */
+{
+	call->eax = send_signal((thread_id)ARG(0), ARG(1)) == B_OK ? 0
+		: (uint32_t)-1;
+}
+
+
 void
 r5_register_stubs(void)
 {
+	r5_register_syscall(0x70, "__sigaction", 3, stub_sigaction);
+	r5_register_syscall(0x74, "__kill", 2, stub_kill);
+	r5_register_syscall(0xe, "snooze", 2, stub_snooze);
 	r5_register_syscall(0x1, "_kclose_", 1, stub_close);
 	r5_register_syscall(0x2, "_kread_", 3, stub_read);
 	r5_register_syscall(0x3, "_kwrite_", 3, stub_write);

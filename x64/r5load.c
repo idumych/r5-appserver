@@ -64,6 +64,7 @@ typedef struct image {
 	Elf32_Rel*	jmprel;
 	uint32_t	jmprel_size;
 	uint32_t	init, fini;
+	uint32_t	pltgot;
 	int			needed_count;
 	struct image* needed[MAX_NEEDED];
 	uint32_t	needed_names[MAX_NEEDED];
@@ -236,6 +237,9 @@ map_image(const char* path, int32_t type, uint32_t baseHint, status_t* error)
 			case DT_PLTRELSZ:
 				img->jmprel_size = value;
 				break;
+			case DT_PLTGOT:
+				img->pltgot = value;
+				break;
 			case DT_INIT:
 				img->init = img->base + value;
 				break;
@@ -388,11 +392,42 @@ resolve(image* img, const char* name, int skipSelf, int* found,
 	}
 	uint32_t kernel = r5_kernel_symbol(name);
 	*found = kernel != 0;
+	if (where)
+		*where = NULL;
 	return kernel;
 }
 
 
 static int sMissingSymbols;
+
+
+/*!	R5 libroot's memcpy and memset are `jmp memcpy_internal@plt`, and that
+	PLT entry is `jmp *GOT(%ebx)`: it only works with libroot's own GOT in
+	%ebx, which callers from other images don't have. R5's kernel must
+	have bound these some other way; r5run rewrites the PLT entry of a
+	symbol of its own (r5_kernel_symbol) into a direct jump. */
+static void
+patch_plt_entry(image* img, uint32_t gotSlot, uint32_t target)
+{
+	if (img->pltgot == 0)
+		return;
+	uint32_t displacement = gotSlot - (img->base + img->pltgot);
+	uint8_t* text = (uint8_t*)r5_ptr(img->text);
+	for (uint32_t i = 0; i + 16 <= img->text_size; i += 16) {
+		uint8_t* entry = text + i;
+		if (entry[0] != 0xff || entry[1] != 0xa3
+			|| memcmp(entry + 2, &displacement, 4) != 0)
+			continue;
+		uint32_t from = img->text + i + 5;
+		uint32_t relative = target - from;
+		entry[0] = 0xe9;
+		memcpy(entry + 1, &relative, 4);
+		entry[5] = 0x90;
+		return;
+	}
+	fprintf(stderr, "r5run: %s: no PLT entry for GOT slot %#x\n", img->leaf,
+		gotSlot);
+}
 
 
 static void
@@ -413,7 +448,11 @@ relocate_table(image* img, Elf32_Rel* table, uint32_t bytes)
 				value = img->base + sym->st_value;
 			} else {
 				int found;
-				value = resolve(img, name, type == R_386_COPY, &found, NULL);
+				image* source = img;
+				value = resolve(img, name, type == R_386_COPY, &found,
+					&source);
+				if (found && source == NULL && type == R_386_JMP_SLOT)
+					patch_plt_entry(img, where, value);
 				if (!found) {
 					if (ELF32_ST_BIND(sym->st_info) != STB_WEAK) {
 						if (sMissingSymbols++ < 20 || r5_trace_calls)
