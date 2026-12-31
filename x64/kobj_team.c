@@ -35,6 +35,7 @@ extern char** environ;
 #pragma weak r5_fork_child
 #pragma weak r5_host_signal
 #pragma weak r5_path
+#pragma weak r5_unmap_path
 #pragma weak r5_map_frame_buffer
 
 extern status_t _kern_get_timezone(int32* offset, char* name,
@@ -74,6 +75,21 @@ map_path(const char* path, char* buffer, size_t size)
 	if (r5_path != NULL)
 		return r5_path(path, buffer, size);
 	return path;
+}
+
+
+/*!	Renku path to R5 path (R5_ROOT/X is /boot/X for R5's directories), in
+	place: path has room for size bytes. */
+static void
+unmap_in_place(char* path, size_t size)
+{
+	char buffer[B_PATH_NAME_LENGTH];
+	const char* unmapped;
+	if (r5_unmap_path == NULL)
+		return;
+	unmapped = r5_unmap_path(path, buffer, sizeof(buffer));
+	if (unmapped != path)
+		strlcpy(path, unmapped, size);
 }
 
 
@@ -410,7 +426,21 @@ to_r5_team_info(const team_info* info, r5_team_info* r5)
 		if (r5->argc > 1)
 			r5->argc--;
 	}
-	strlcpy(r5->args, args, sizeof(r5->args));
+	{
+		/* the program's path as R5 knows it */
+		char buffer[B_PATH_NAME_LENGTH + 64];
+		strlcpy(buffer, args, sizeof(buffer));
+		if (buffer[0] == '/') {
+			char* space = strchr(buffer, ' ');
+			char rest[64];
+			strlcpy(rest, space != NULL ? space : "", sizeof(rest));
+			if (space != NULL)
+				*space = '\0';
+			unmap_in_place(buffer, B_PATH_NAME_LENGTH);
+			strlcat(buffer, rest, sizeof(buffer));
+		}
+		strlcpy(r5->args, buffer, sizeof(r5->args));
+	}
 	r5->uid = info->uid;
 	r5->gid = info->gid;
 }
