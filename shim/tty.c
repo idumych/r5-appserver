@@ -210,12 +210,13 @@ fcntl(int fd, int op, ...)
 
 
 /*!	The environment for a program load_image() starts: with
-	R5SHIM_SETSID when fd 0 is a tty. Returns env or a new array.
+	R5SHIM_SETSID when fd 0 is a tty. Returns env or a new array for this
+	call only, which r5_tty_child_started() frees.
 */
 char**
 r5_tty_child_env(char** env)
 {
-	static char** sEnv;
+	char** childEnv;
 	int count = 0;
 
 	// Only for a tty that isn't ours already: R5's sh starts commands with
@@ -224,24 +225,28 @@ r5_tty_child_env(char** env)
 		return env;
 	while (env != NULL && env[count] != NULL)
 		count++;
-	free(sEnv);
-	sEnv = (char**)malloc((count + 2) * sizeof(char*));
-	if (sEnv == NULL)
+	childEnv = (char**)malloc((count + 2) * sizeof(char*));
+	if (childEnv == NULL)
 		return env;
 	if (count > 0)
-		memcpy(sEnv, env, count * sizeof(char*));
-	sEnv[count] = (char*)SETSID_VARIABLE;
-	sEnv[count + 1] = NULL;
-	return sEnv;
+		memcpy(childEnv, env, count * sizeof(char*));
+	childEnv[count] = (char*)SETSID_VARIABLE;
+	childEnv[count + 1] = NULL;
+	return childEnv;
 }
 
 
-/*!	Remembers the child that got R5SHIM_SETSID. */
+/*!	Remembers the child that got R5SHIM_SETSID, and frees the array
+	r5_tty_child_env() made (load_image() has copied it).
+*/
 void
 r5_tty_child_started(thread_id child, char** env, char** childEnv)
 {
-	if (child >= 0 && childEnv != env)
+	if (childEnv == env)
+		return;
+	if (child >= 0)
 		sSessionChild = child;
+	free(childEnv);
 }
 
 
