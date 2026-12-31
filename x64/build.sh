@@ -16,7 +16,7 @@ if [ -n "$HEADERS" ]; then
 fi
 SOURCES="r5run.c r5cpu.c r5enter.S r5load.c r5mem.c r5stubs.c"
 # the R5 kernel calls of the fs and kobj sides, when they are there
-for f in r5sys_table.c r5fs*.c r5kobj*.c kobj_*.c fs_*.c; do
+for f in r5sys_table.c r5fs*.c r5kobj*.c kobj_*.c fs_*.c r5dev.c r5fb.c; do
 	[ -f "$f" ] && SOURCES="$SOURCES $f"
 done
 gcc $FLAGS -o "$OUT/r5run" $SOURCES
