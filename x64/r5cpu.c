@@ -24,6 +24,7 @@
 #include "r5run_private.h"
 
 #include <OS.h>
+#include <image.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -263,7 +264,17 @@ typedef struct r5_thread {
 
 static r5_thread sThreads[TLS_SLOTS];
 static __thread r5_thread* sCurrent;
-static void* sFreeAltStacks[64];
+/* Alternate stacks of exited threads, for reuse. An exiting thread hands
+   its stack in while it still runs on it (r5_exit_thread is called inside
+   the trap handler), so a stack is only reused once its owner is gone:
+   reused earlier, a new thread's first trap wrote its signal frame over the
+   dying thread's frames, which then returned to 0 (app_server, about one
+   start in 15). */
+typedef struct free_alt_stack {
+	void*		stack;
+	thread_id	owner;
+} free_alt_stack;
+static free_alt_stack sFreeAltStacks[64];
 static int sFreeAltCount;
 
 
@@ -344,9 +355,15 @@ static void*
 alloc_alt_stack(void)
 {
 	void* stack = NULL;
+	thread_info info;
 	spin_lock(&sSlotLock);
-	if (sFreeAltCount > 0)
-		stack = sFreeAltStacks[--sFreeAltCount];
+	for (int i = 0; i < sFreeAltCount; i++) {
+		if (get_thread_info(sFreeAltStacks[i].owner, &info) == B_OK)
+			continue;	/* still exiting, on that stack */
+		stack = sFreeAltStacks[i].stack;
+		sFreeAltStacks[i] = sFreeAltStacks[--sFreeAltCount];
+		break;
+	}
 	spin_unlock(&sSlotLock);
 	return stack != NULL ? stack : malloc(ALT_STACK);
 }
@@ -493,8 +510,11 @@ r5_exit_thread(int32_t status)
 		stack_t off = { NULL, 0, SS_DISABLE };
 		sigaltstack(&off, NULL);
 		spin_lock(&sSlotLock);
-		if (sFreeAltCount < 64)
-			sFreeAltStacks[sFreeAltCount++] = thread->alt_stack;
+		if (sFreeAltCount < 64) {
+			sFreeAltStacks[sFreeAltCount].stack = thread->alt_stack;
+			sFreeAltStacks[sFreeAltCount].owner = find_thread(NULL);
+			sFreeAltCount++;
+		}
 		spin_unlock(&sSlotLock);
 		if (thread->stack >= 0)
 			delete_area(thread->stack);
@@ -534,6 +554,65 @@ r5_fork_child(void)
 static const char* sProgram = "r5";
 
 
+/*!	"image+offset" for a host (64-bit) code address. */
+static int
+describe_host_address(uint64_t address, char* text, int size)
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+		uint64_t text0 = (uint64_t)(uintptr_t)info.text;
+		if (address >= text0 && address < text0 + info.text_size) {
+			const char* name = strrchr(info.name, '/');
+			return snprintf(text, size, "  in %s+%#lx\n",
+				name != NULL ? name + 1 : info.name,
+				(unsigned long)(address - text0));
+		}
+	}
+	return snprintf(text, size, "  (not in an image)\n");
+}
+
+
+/*!	A fault in r5run's own code: rip, then the code addresses found on the
+	64-bit stack from the top (return addresses and leftovers; the first
+	few are the call chain, e.g. the caller of a null function pointer). */
+static int
+describe_host_stack(struct vregs* r, char* text, int size)
+{
+	int length = 0;
+	uint64_t* sp = (uint64_t*)r->rsp;
+	area_info area;
+	area_id id = area_for(sp);
+	uint64_t end;
+	int shown = 0;
+
+	length += snprintf(text + length, size - length, "  rip %#lx",
+		(unsigned long)r->rip);
+	length += describe_host_address(r->rip, text + length, size - length);
+	if (id < 0 || get_area_info(id, &area) != B_OK)
+		return length;
+	end = (uint64_t)(uintptr_t)area.address + area.size;
+	for (int i = 0; (uint64_t)(uintptr_t)(sp + i + 1) <= end && i < 512
+			&& shown < 16 && length < size - 200; i++) {
+		image_info info;
+		int32 cookie = 0;
+		uint64_t value = sp[i];
+		while (get_next_image_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+			uint64_t text0 = (uint64_t)(uintptr_t)info.text;
+			if (value >= text0 && value < text0 + info.text_size) {
+				length += snprintf(text + length, size - length,
+					"  rsp+%#x: %#lx", i * 8, (unsigned long)value);
+				length += describe_host_address(value, text + length,
+					size - length);
+				shown++;
+				break;
+			}
+		}
+	}
+	return length;
+}
+
+
 static int
 describe_context(char* text, int size, const char* what, const char* why,
 	ucontext_t* context)
@@ -569,7 +648,8 @@ describe_context(char* text, int size, const char* what, const char* why,
 					break;
 				frame = f[0];
 			}
-		}
+		} else
+			length += describe_host_stack(r, text + length, size - length);
 	}
 	if (length > size)
 		length = size;

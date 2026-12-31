@@ -638,6 +638,117 @@ retag_tree(const char* dir)
 }
 
 
+/* Links with absolute R5 targets (/boot/beos/apps/StyledEdit, as on the
+   CD) are rewritten to the Renku paths they name, so that Renku's kernel
+   follows them; r5run maps $R5_ROOT back when R5 reads them. Same rules as
+   x64/r5links.sh. Only on x86_64: on 32-bit Renku the shim maps them. */
+static long gLinks;
+
+
+static int
+is_top(const char* name, size_t length)
+{
+	static const char* kTops[] = { "beos", "home", "apps", "preferences",
+		"var", "demos", "optional", NULL };
+	int i;
+	for (i = 0; kTops[i] != NULL; i++) {
+		if (strlen(kTops[i]) == length && strncmp(kTops[i], name, length) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+
+static void
+rewrite_link(const char* path)
+{
+	char target[1100], fresh[2200], temp[2200], probe[2200];
+	ssize_t length = readlink(path, target, sizeof(target) - 1);
+	size_t rootLength = strlen(gRoot);
+	if (length <= 0 || target[0] != '/')
+		return;
+	target[length] = '\0';
+	fresh[0] = '\0';
+	if (strncmp(target, gRoot, rootLength) == 0 && target[rootLength] == '/')
+		return;
+	if (strcmp(target, "/system") == 0 || strncmp(target, "/system/", 8) == 0)
+		snprintf(fresh, sizeof(fresh), "%s/beos%s", gRoot, target);
+	else if (strcmp(target, "/tmp") == 0 || strncmp(target, "/tmp/", 5) == 0)
+		snprintf(fresh, sizeof(fresh), "%s/var%s", gRoot, target);
+	else if (strncmp(target, "/bin/", 5) == 0
+		|| strncmp(target, "/etc/", 5) == 0) {
+		snprintf(probe, sizeof(probe), "%s/beos%s", gRoot, target);
+		if (exists(probe))
+			snprintf(fresh, sizeof(fresh), "%s", probe);
+	} else if (strncmp(target, "/boot/", 6) == 0) {
+		const char* rest = target + 6;
+		if (is_top(rest, strcspn(rest, "/")))
+			snprintf(fresh, sizeof(fresh), "%s/%s", gRoot, rest);
+	}
+	if (fresh[0] == '\0')
+		return;
+	snprintf(temp, sizeof(temp), "%s.r5setup", path);
+	unlink(temp);
+	if (symlink(fresh, temp) != 0 || rename(temp, path) != 0) {
+		unlink(temp);
+		return;
+	}
+	gLinks++;
+}
+
+
+static void
+rewrite_links(const char* dir)
+{
+	char path[2048];
+	struct dirent* entry;
+	DIR* handle = opendir(dir);
+	if (handle == NULL)
+		return;
+	while ((entry = readdir(handle)) != NULL) {
+		struct stat st;
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+		if (lstat(path, &st) != 0)
+			continue;
+		if (S_ISLNK(st.st_mode))
+			rewrite_link(path);
+		else if (S_ISDIR(st.st_mode))
+			rewrite_links(path);
+	}
+	closedir(handle);
+}
+
+
+/* R5's roster finds apps by signature with a query over the whole volume,
+   so another R5 tree there (an old copy) can have its servers started
+   instead of these. Warns about any other tree with an R5 registrar. */
+static void
+warn_other_trees(void)
+{
+	char line[1200], mine[1100];
+	FILE* pipe = popen("query -a 'name==\"registrar\"' 2>/dev/null", "r");
+	int count = 0;
+	if (pipe == NULL)
+		return;
+	snprintf(mine, sizeof(mine), "%s/beos/system/servers/registrar", gRoot);
+	while (fgets(line, sizeof(line), pipe) != NULL) {
+		char* end;
+		line[strcspn(line, "\n")] = '\0';
+		end = strstr(line, "/beos/system/servers/registrar");
+		if (end == NULL || end[30] != '\0' || strcmp(line, mine) == 0)
+			continue;
+		if (count++ == 0)
+			printf("  WARNING: other R5 trees are on this system; R5 may start "
+				"their servers and apps instead of these. Remove or move "
+				"them off the volume:\n");
+		printf("    %.*s\n", (int)(end - line), line);
+	}
+	pclose(pipe);
+}
+
+
 static void
 build_lib_overlay(void)
 {
@@ -815,6 +926,12 @@ main(int argc, char** argv)
 	}
 
 	patch_app_server();
+	if (R5RUN_WORLD) {
+		rewrite_links(gRoot);
+		step("%ld links to R5 paths now name their files in %s", gLinks,
+			gRoot);
+		warn_other_trees();
+	}
 	if (!R5RUN_WORLD) {
 		step("retagging R5 ELF files");
 		retag_tree(gRoot);
