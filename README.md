@@ -44,7 +44,7 @@ Details and options: [docs/INSTALL.md](docs/INSTALL.md).
 |---|---|---|
 | R5 desktop (app_server, registrar, input_server, Tracker, Deskbar) | works | works |
 | Keyboard and mouse | works | works |
-| Tracker windows, Be menu | works | works; Be menu entries need the link fix (below) |
+| Tracker windows, Be menu | works | works |
 | Sound and MIDI (media_server, audio_server, midi_server) | works | works (test tones, MediaPlayer, MidiPlayer) |
 | Scripted acceptance sessions ([docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)) | passed | not yet run |
 | `tests/smoke.sh` / `tests/smoke64.sh` | all pass | all pass |
@@ -75,17 +75,17 @@ Goal 1, the whole R5 desktop in a window. On 32-bit Renku:
 
 On 64-bit Renku the same desktop and servers run under r5run. Known gaps:
 
-- Be menu entries say "There was an error resolving the link" until R5's
-  absolute symlinks are rewritten (`x64/r5links.sh`, not yet merged here).
-- The app_server sometimes crashes at start (about 1 start in 11 in a
-  start/stop loop); starting again works. Being investigated.
 - If another R5 tree is on the same volume, R5's roster may start servers
-  from it (it finds apps by signature across the volume): keep one tree.
+  from it (it finds apps by signature across the volume): keep one tree
+  (r5setup warns).
+- R5 networking (ftp, telnet, PoorMan, NetPositive) goes through Renku's
+  sockets; R5's own net_server is not used. R5's ping fails (an 8-byte
+  heap overflow in ping itself that R5's malloc happened to survive).
 - Each R5 kernel call costs about 2 µs (a trap through a signal handler);
   the desktop feels normal, but call-heavy programs are slower than on
   32-bit Renku. A faster route (a far call into r5run, about 0.4 µs) is
   prototyped.
-- R5's net, print and mail servers are not started.
+- R5's print and mail servers are not started.
 
 ## How it works on 64-bit
 
