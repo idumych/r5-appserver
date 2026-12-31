@@ -34,13 +34,22 @@
  *     Time passes (NULL, 0, isGMT) after writing RTC_time_settings
  *   _kget_rtc_info_(rtc_info*): 16 bytes, unused by Time
  *
- * app_server's xgetpid() (its thread id, used by its RW locks to tell the
- * write owner and by grSetOwnerThread) caches one (stack page, thread id)
- * pair. Renku hands a dead thread's stack to the next new thread at once,
- * so the new thread could get the dead thread's id. The cache hit branch
- * is patched in memory to always read the id from TLS, after checking the
- * bytes. (This alone doesn't fix the deadlock after an app is killed:
- * see NOTES.md.)
+ * getpid(): R5's returns the calling thread's id (libroot: mov %fs:4,%eax);
+ * Renku's returns the team id. app_server's xgetpid() falls back to
+ * getpid() when its cache lock is busy, so a window thread sometimes got
+ * the main thread's id: it took the window lock for write as "main", then
+ * asked for a read lock as itself (grLock uses the RenderContext's owner
+ * thread), didn't count as the owner and waited on itself. Every other
+ * window lock user then waited too: the R5 desktop froze (found with the
+ * boot agent: lock at 0x1231b4, owner = main thread, recursion 4, while
+ * main sat idle in dequeue_message). The shim's getpid() returns the
+ * thread id when called from an R5 image, the team id otherwise.
+ * NetPositive, libdevice, libatalk and syslog_daemon call getpid() too.
+ *
+ * xgetpid() also caches one (stack page, thread id) pair, and Renku hands a
+ * dead thread's stack to the next new thread at once, so a new thread could
+ * get a dead thread's id. The cache hit branch is patched in memory to
+ * always read the id from TLS, after checking the bytes.
  */
 
 #include <OS.h>
@@ -310,4 +319,38 @@ patch_app_server_xgetpid(void)
 	text[0x6fcd3] = 0xeb;
 	if (getenv("R5SHIM_TRACE") != NULL)
 		fprintf(stderr, "r5shim: app_server xgetpid patched\n");
+}
+
+
+//	#pragma mark - getpid
+
+
+/*!	Whether address is in an image loaded from R5_ROOT (not the shim). */
+static bool
+is_r5_code(addr_t address)
+{
+	size_t length = strlen(root());
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		if (address < (addr_t)info.text
+			|| address >= (addr_t)info.text + info.text_size)
+			continue;
+		return strncmp(info.name, root(), length) == 0
+			&& info.name[length] == '/'
+			&& strstr(info.name, "libr5shim") == NULL;
+	}
+	return false;
+}
+
+
+pid_t
+getpid(void)
+{
+	static pid_t (*real)(void);
+	if (is_r5_code((addr_t)__builtin_return_address(0)))
+		return find_thread(NULL);
+	if (real == NULL)
+		real = (pid_t (*)(void))dlsym(RTLD_NEXT, "getpid");
+	return real();
 }

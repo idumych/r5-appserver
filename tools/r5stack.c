@@ -9,6 +9,8 @@
  * offsets to objdump for names (R5 binaries keep their symbols).
  *
  * usage: r5stack TEAM | -t THREAD
+ *        r5stack -x TEAM OFFSET [WORDS]: dumps 32-bit words at OFFSET from
+ *        the team's app image base (an address as objdump shows it)
  * build: gcc -O2 -Wall -o build/r5stack tools/r5stack.c
  */
 
@@ -109,6 +111,30 @@ main(int argc, char** argv)
 	thread_info info;
 	port_id port;
 
+	if (argc >= 4 && strcmp(argv[1], "-x") == 0) {
+		image_info image;
+		int32 imageCookie = 0, words = argc > 4 ? atol(argv[4]) : 8, w;
+		uint32 address;
+		sTeam = atol(argv[2]);
+		while (get_next_image_info(sTeam, &imageCookie, &image) == B_OK
+			&& image.type != B_APP_IMAGE)
+			;
+		address = (uint32)image.text + strtoul(argv[3], NULL, 16);
+		port = create_port(64, "r5stack");
+		sReplyPort = create_port(4, "r5stack reply");
+		sNubPort = install_team_debugger(sTeam, port);
+		if (sNubPort < 0)
+			return 1;
+		for (w = 0; w < words; w++) {
+			uint32 value;
+			if (read_memory(address + w * 4, &value, 4) != 0)
+				break;
+			printf("%#lx: %#010lx %ld\n", strtoul(argv[3], NULL, 16) + w * 4,
+				(unsigned long)value, (long)value);
+		}
+		remove_team_debugger(sTeam);
+		return 0;
+	}
 	if (argc == 3 && strcmp(argv[1], "-t") == 0) {
 		only = atol(argv[2]);
 		if (get_thread_info(only, &info) != B_OK) {
