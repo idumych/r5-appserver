@@ -1183,6 +1183,19 @@ typedef struct {
 #define R5_SIGNALS	32
 static r5_sigaction sActions[R5_SIGNALS + 1];
 static int32 sActionsLock;
+static uint32 sCaught;		/* signals R5 code has handlers for, bit sig - 1 */
+
+
+/*!	For core's trap handler: the signals to hold while an R5 call runs,
+	because R5 handlers must run in 32-bit code. Only those: a signal
+	without an R5 handler (SIGTERM, SIGINT by default) must still end the
+	team while it waits in a call. */
+uint32_t r5_caught_signals(void);
+uint32_t
+r5_caught_signals(void)
+{
+	return (uint32)atomic_get((int32*)&sCaught);
+}
 
 
 static int
@@ -1216,8 +1229,10 @@ r5_signal_handler(int sig, uint32_t* flags, uint32_t* userData)
 		return 0;
 	lock_actions();
 	action = sActions[sig];
-	if ((action.flags & SA_RESETHAND) != 0 && action.handler > 1)
+	if ((action.flags & SA_RESETHAND) != 0 && action.handler > 1) {
 		sActions[sig].handler = 0;
+		atomic_and((int32*)&sCaught, ~(1 << (sig - 1)));
+	}
 	unlock_actions();
 	if (flags != NULL)
 		*flags = action.flags;
@@ -1246,8 +1261,13 @@ KOBJ_CALL(__sigaction)
 		memcpy(&action, PTR(1), sizeof(action));
 	lock_actions();
 	old = sActions[sig];
-	if (ARG(1) != 0)
+	if (ARG(1) != 0) {
 		sActions[sig] = action;
+		if (action.handler > 1 && !is_trap_signal(sig))
+			atomic_or((int32*)&sCaught, 1 << (sig - 1));
+		else
+			atomic_and((int32*)&sCaught, ~(1 << (sig - 1)));
+	}
 	unlock_actions();
 	if (ARG(2) != 0)
 		memcpy(PTR(2), &old, sizeof(old));
