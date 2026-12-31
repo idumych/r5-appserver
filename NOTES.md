@@ -71,3 +71,33 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 - Tested in r5as4 (clean): .cue, raw device and mounted volume give identical trees. Against r5as's
   hand-made /boot/r5 the only differences are newer libr5shim, the app_server's font settings files, and
   apps/RealPlayer + home/CL-Amp, which r5setup retags too (the hand-made tree only retagged beos/).
+
+## Input (host/r5host.cpp, input/r5host_input.cpp)
+- R5's input_server <-> app_server path (from launch_input_server and InputServer()): the app_server waits
+  for a thread named "_roster_thread_", creates the 4 KiB area "isArea" and the sem "isCursorSem",
+  load_image()s "/system/servers/input_server" (the shim maps /system to R5_ROOT/beos/system) with
+  APP_SERVER_NAME=picasso, and send_data()s {isCursorSem, isArea}. The input_server clones the area,
+  creates its event port and a second port and send_data()s both back. Events go to the app_server as
+  flattened BMessages (write_port code 0) read by its main thread (InputThread/dequeue_message). For
+  B_MOUSE_MOVED the input_server also packs `0xc0000000 | (x & 0x7fff) << 15 | (y & 0x7fff)` into the
+  area's first word and releases isCursorSem, so CursorThreadOfDoom moves the cursor at once. If the
+  event port dies, the app_server launches a new input_server.
+- SanitizeEvents takes int32 "x"/"y" as relative (y up) and float "x"/"y" as absolute 0..1, scaled to
+  its screen size (1024x768 until the app_server's '_FMM' message gives width/height), then puts
+  "where". So the add-on sends absolute floats; the R5 cursor matches the host pointer exactly.
+- R5's BInputServerDevice has the same layout and vtable order as Renku's (fOwner + _reserved[4],
+  vptr at 0x14; ~, InitCheck, SystemShuttingDown, Start, Stop, Control, 4 reserved).
+- Renku's runtime_loader has no `_APP_`. Linking the add-on with Renku's -lbe adds versioned references
+  (AddInt32@LIBBE_BASE) that R5's libbe can't satisfy (load_add_on: B_MISSING_SYMBOL). Linked against
+  no libbe, BMessage and BInputServerDevice resolve from the input_server's images.
+- Tested on r5as3: R5 cursor follows the host mouse, clicks and double clicks (Be menu, Tracker
+  windows), plain keys, Shift, Enter, Escape, Command (Renku's left Alt) + N/E in Tracker, typing a
+  name. r5host hides Renku's cursor over the view. Key repeat: Renku delivered no repeated B_KEY_DOWN
+  to r5host when QEMU held a key, so it is untested; r5host forwards be:key_repeat when it comes.
+- Modes: r5host.accelerant offers 640x480, 800x600, 1024x768, 1280x1024 (frame buffer sized for the
+  largest, bytes_per_row fixed); set_display_mode writes the size to the shared area and r5host resizes
+  its window (tested: Screen preferences list exactly these, 640x480 <-> 800x600 switch live). r5host
+  starts with the largest that fits the Renku screen (R5HOST_MODE=WxH overrides), but the app_server sets its settings' mode at boot (640x480 without settings) and r5host follows it; refusing
+  that mode makes the app_server retry once and then crash, so it is accepted. Screen preferences pick another, which
+  the app_server saves for the next boot. Closing the window kills every team whose args start with
+  R5_ROOT/.

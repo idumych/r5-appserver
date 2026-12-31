@@ -20,7 +20,13 @@
 static area_id sArea = -1;
 static r5host_shared* sShared;
 static engine_token sEngine = { 1, B_2D_ACCELERATION, NULL };
-static display_mode sMode;
+
+/* The modes R5's Screen preferences can pick; r5host resizes its window.
+   The frame buffer has room for the largest. */
+static const uint32 kModes[][2] = {
+	{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 }
+};
+#define MODE_COUNT	(sizeof(kModes) / sizeof(kModes[0]))
 
 
 static void
@@ -59,7 +65,6 @@ attach(void)
 	sShared = (r5host_shared*)address;
 	if (sShared->magic != R5HOST_MAGIC)
 		return B_BAD_DATA;
-	make_mode(&sMode, sShared->width, sShared->height);
 	return B_OK;
 }
 
@@ -116,17 +121,32 @@ r5h_get_accelerant_device_info(accelerant_device_info* info)
 }
 
 
+/*!	The index of the mode of this size, or -1. */
+static int
+find_mode(uint32 width, uint32 height)
+{
+	unsigned i;
+	for (i = 0; i < MODE_COUNT; i++) {
+		if (kModes[i][0] == width && kModes[i][1] == height)
+			return i;
+	}
+	return -1;
+}
+
+
 static uint32
 r5h_accelerant_mode_count(void)
 {
-	return 1;
+	return MODE_COUNT;
 }
 
 
 static status_t
 r5h_get_mode_list(display_mode* modes)
 {
-	modes[0] = sMode;
+	unsigned i;
+	for (i = 0; i < MODE_COUNT; i++)
+		make_mode(&modes[i], kModes[i][0], kModes[i][1]);
 	return B_OK;
 }
 
@@ -135,18 +155,30 @@ static status_t
 r5h_propose_display_mode(display_mode* target, const display_mode* low,
 	const display_mode* high)
 {
-	*target = sMode;
+	fprintf(stderr, "r5host.accelerant: propose %ux%u space %#lx\n",
+		target->virtual_width, target->virtual_height,
+		(unsigned long)target->space);
+	if (find_mode(target->virtual_width, target->virtual_height) < 0)
+		return B_BAD_VALUE;
+	make_mode(target, target->virtual_width, target->virtual_height);
 	return B_OK;
 }
 
 
+/*!	Switches mode: r5host sees the new size and resizes its window. */
 static status_t
 r5h_set_display_mode(display_mode* mode)
 {
-	if (mode->virtual_width != sMode.virtual_width
-		|| mode->virtual_height != sMode.virtual_height
+	if (sShared == NULL)
+		return B_NO_INIT;
+	fprintf(stderr, "r5host.accelerant: set %ux%u space %#lx\n",
+		mode->virtual_width, mode->virtual_height, (unsigned long)mode->space);
+	if (find_mode(mode->virtual_width, mode->virtual_height) < 0
 		|| mode->space != B_RGB32)
 		return B_BAD_VALUE;
+	memset((uint8*)sShared + sShared->offset, 0, sShared->size);
+	sShared->width = mode->virtual_width;
+	sShared->height = mode->virtual_height;
 	return B_OK;
 }
 
@@ -154,7 +186,9 @@ r5h_set_display_mode(display_mode* mode)
 static status_t
 r5h_get_display_mode(display_mode* mode)
 {
-	*mode = sMode;
+	if (sShared == NULL)
+		return B_NO_INIT;
+	make_mode(mode, sShared->width, sShared->height);
 	return B_OK;
 }
 
@@ -174,7 +208,9 @@ r5h_get_frame_buffer_config(frame_buffer_config* config)
 static status_t
 r5h_get_pixel_clock_limits(display_mode* mode, uint32* low, uint32* high)
 {
-	*low = *high = sMode.timing.pixel_clock;
+	if (sShared == NULL)
+		return B_NO_INIT;
+	*low = *high = mode->timing.pixel_clock;
 	return B_OK;
 }
 

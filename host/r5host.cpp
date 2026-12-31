@@ -10,6 +10,7 @@
 #include <Bitmap.h>
 #include <Cursor.h>
 #include <MessageRunner.h>
+#include <Screen.h>
 #include <View.h>
 #include <Window.h>
 
@@ -22,7 +23,8 @@
 #include "../accelerant/r5host_shared.h"
 
 
-static const uint32 kWidth = 1024, kHeight = 768;
+// The frame buffer has room for the largest mode r5host.accelerant offers.
+static const uint32 kMaxWidth = 1280, kMaxHeight = 1024;
 static const uint32 kRefresh = 'rfsh';
 
 
@@ -31,26 +33,40 @@ public:
 	ScreenView(BRect frame, r5host_shared* shared)
 		: BView(frame, "screen", B_FOLLOW_ALL, B_WILL_DRAW),
 		fShared(shared),
-		fBitmap(new BBitmap(BRect(0, 0, kWidth - 1, kHeight - 1), B_RGB32))
+		fBitmap(NULL)
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 	}
 
-	void Refresh()
+	/*!	Copies R5's frame buffer. Returns false when R5 switched to another
+		mode, after resizing the bitmap: the caller resizes the window.
+	*/
+	bool Refresh()
 	{
+		uint32 width = fShared->width, height = fShared->height;
+		bool same = fBitmap != NULL
+			&& fBitmap->Bounds().IntegerWidth() + 1 == (int32)width
+			&& fBitmap->Bounds().IntegerHeight() + 1 == (int32)height;
+		if (!same) {
+			delete fBitmap;
+			fBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
+		}
 		const uint8* source = (const uint8*)fShared + fShared->offset;
 		uint8* target = (uint8*)fBitmap->Bits();
-		for (uint32 y = 0; y < kHeight; y++) {
+		for (uint32 y = 0; y < height; y++) {
 			memcpy(target + y * fBitmap->BytesPerRow(),
-				source + y * fShared->bytes_per_row, kWidth * 4);
+				source + y * fShared->bytes_per_row, width * 4);
 		}
 		Invalidate();
+		return same;
 	}
 
 	virtual void Draw(BRect updateRect)
 	{
 		DrawBitmap(fBitmap, updateRect, updateRect);
 	}
+
+	const r5host_shared* Shared() const { return fShared; }
 
 private:
 	r5host_shared*	fShared;
@@ -124,7 +140,7 @@ forward_event(BMessage* message, BView* view)
 class HostWindow : public BWindow {
 public:
 	HostWindow(r5host_shared* shared)
-		: BWindow(BRect(50, 50, 50 + kWidth - 1, 50 + kHeight - 1), "BeOS R5",
+		: BWindow(BRect(0, 0, shared->width - 1, shared->height - 1), "BeOS R5",
 			B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
 				| B_QUIT_ON_WINDOW_CLOSE)
 	{
@@ -135,6 +151,7 @@ public:
 		static const uint8 kBlank[68] = { 16, 1, 0, 0 };
 		BCursor blank(kBlank);
 		fView->SetViewCursor(&blank);
+		CenterOnScreen();
 	}
 
 	virtual void DispatchMessage(BMessage* message, BHandler* handler)
@@ -169,9 +186,12 @@ public:
 
 	virtual void MessageReceived(BMessage* message)
 	{
-		if (message->what == kRefresh)
-			fView->Refresh();
-		else
+		if (message->what == kRefresh) {
+			if (!fView->Refresh()) {
+				const r5host_shared* shared = fView->Shared();
+				ResizeTo(shared->width - 1, shared->height - 1);
+			}
+		} else
 			BWindow::MessageReceived(message);
 	}
 
@@ -180,12 +200,63 @@ private:
 };
 
 
+/*!	The largest of R5's modes whose window fits on the Renku screen, or
+	R5HOST_MODE=WIDTHxHEIGHT.
+*/
+static void
+default_mode(uint32* width, uint32* height)
+{
+	static const uint32 kModes[][2] = {
+		{ 1280, 1024 }, { 1024, 768 }, { 800, 600 }, { 640, 480 }
+	};
+	const char* mode = getenv("R5HOST_MODE");
+	unsigned w, h;
+	if (mode != NULL && sscanf(mode, "%ux%u", &w, &h) == 2
+		&& w >= 640 && w <= kMaxWidth && h >= 480 && h <= kMaxHeight) {
+		*width = w;
+		*height = h;
+		return;
+	}
+	// Room for the window's tab and borders.
+	BRect screen = BScreen().Frame();
+	for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); i++) {
+		*width = kModes[i][0];
+		*height = kModes[i][1];
+		if (*width + 10 <= screen.Width() + 1
+			&& *height + 32 <= screen.Height() + 1)
+			return;
+	}
+}
+
+
+/*!	Closing the window ends the R5 world: every team started from R5_ROOT. */
+static void
+stop_r5_world()
+{
+	const char* root = getenv("R5_ROOT");
+	char prefix[B_PATH_NAME_LENGTH];
+	snprintf(prefix, sizeof(prefix), "%s/", root != NULL ? root : "/boot/r5");
+	size_t length = strlen(prefix);
+
+	int32 cookie = 0;
+	team_info info;
+	while (get_next_team_info(&cookie, &info) == B_OK) {
+		if (strncmp(info.args, prefix, length) == 0)
+			kill_team(info.team);
+	}
+}
+
+
 int
 main()
 {
-	uint32 bytesPerRow = kWidth * 4;
+	uint32 width, height;
+	BApplication app("application/x-vnd.idumych-r5host");
+	default_mode(&width, &height);
+
+	uint32 bytesPerRow = kMaxWidth * 4;
 	uint32 offset = B_PAGE_SIZE;
-	size_t size = (offset + bytesPerRow * kHeight + B_PAGE_SIZE - 1)
+	size_t size = (offset + bytesPerRow * kMaxHeight + B_PAGE_SIZE - 1)
 		& ~(size_t)(B_PAGE_SIZE - 1);
 	void* address;
 	area_id area = create_area(R5HOST_AREA_NAME, &address, B_ANY_ADDRESS,
@@ -196,20 +267,20 @@ main()
 		return 1;
 	}
 	r5host_shared* shared = (r5host_shared*)address;
-	shared->width = kWidth;
-	shared->height = kHeight;
+	shared->width = width;
+	shared->height = height;
 	shared->bytes_per_row = bytesPerRow;
 	shared->offset = offset;
-	shared->size = bytesPerRow * kHeight;
+	shared->size = bytesPerRow * kMaxHeight;
 	shared->magic = R5HOST_MAGIC;
 
-	BApplication app("application/x-vnd.idumych-r5host");
 	HostWindow* window = new HostWindow(shared);
 	window->Show();
 	BMessage refresh(kRefresh);
 	BMessenger target(window);
 	BMessageRunner runner(target, &refresh, 33333);
 	app.Run();
+	stop_r5_world();
 	delete_area(area);
 	return 0;
 }
