@@ -131,7 +131,13 @@ dispatch(ucontext_t* context)
 			for (int i = 0; i < entry->nargs && i < 8 && length < 200; i++)
 				length += snprintf(line + length, sizeof(line) - length, "%s%#x",
 					i ? ", " : "", call.args[i]);
-			fprintf(stderr, "%s)\n", line);
+			if (r5_trace_calls > 1) {
+				/* the caller: the return address under the args */
+				char where[160];
+				r5_describe_address(call.args[-1], where, sizeof(where));
+				fprintf(stderr, "%s) from %#x%s", line, call.args[-1], where);
+			} else
+				fprintf(stderr, "%s)\n", line);
 		}
 		entry->fn(&call);
 		if (r5_trace_calls)
@@ -685,7 +691,7 @@ r5_cpu_init(const char* program)
 {
 	sProgram = program;
 	if (getenv("R5RUN_TRACE") != NULL)
-		r5_trace_calls = 1;
+		r5_trace_calls = atoi(getenv("R5RUN_TRACE")) > 1 ? 2 : 1;
 
 	/* The 32-bit stubs, and the TLS blocks */
 	uint32_t low;
