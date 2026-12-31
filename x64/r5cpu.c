@@ -605,33 +605,22 @@ r5_sigreturn(ucontext_t* context)
 }
 
 
-/* Signals that came while this thread was in r5run's own code (a call
-   blocked in the trap handler): delivered on the trap's way out. */
-static __thread uint64_t sPendingSignals;
-
-
 void
 r5_host_signal(int sig, void* info, void* opaque)
 {
 	(void)info;
 	ucontext_t* context = (ucontext_t*)opaque;
 	if (tail_of(context)->cs != CODE32) {
-		if (sig > 0 && sig < 64)
-			sPendingSignals |= 1ull << sig;
+		/* In r5run's own code (an R5 call in the trap handler): block the
+		   signal for the rest of the call and send it again. It stays
+		   pending until the trap handler's sigreturn restores R5's mask,
+		   then comes into 32-bit code. Only R5-caught signals get here;
+		   the others keep their default action at any time. */
+		sigaddset(&context->uc_sigmask, sig);
+		send_signal(find_thread(NULL), sig);
 		return;
 	}
 	deliver_r5_signal(sig, context);
-}
-
-
-static void
-deliver_pending(ucontext_t* context)
-{
-	while (sPendingSignals != 0) {
-		int sig = __builtin_ctzll(sPendingSignals);
-		sPendingSignals &= ~(1ull << sig);
-		deliver_r5_signal(sig, context);
-	}
 }
 
 
@@ -656,8 +645,6 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 				r5_sigreturn(context);
 			else
 				dispatch(context);
-			if (sPendingSignals != 0)
-				deliver_pending(context);
 			return;
 		}
 		if (op[1] == 0x26) {
@@ -738,13 +725,8 @@ r5_cpu_init(const char* program)
 	memset(&action, 0, sizeof(action));
 	action.sa_sigaction = trap_handler;
 	action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	/* Other signals wait while an R5 call runs: they stay pending and
-	   come into 32-bit code right after sigreturn (a blocking call isn't
-	   interrupted by them, which R5 code rarely relied on). */
-	sigfillset(&action.sa_mask);
+	sigemptyset(&action.sa_mask);
 	int traps[] = { SIGILL, SIGSEGV, SIGBUS, SIGFPE, SIGTRAP };
-	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
-		sigdelset(&action.sa_mask, traps[i]);
 	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
 		sigaction(traps[i], &action, NULL);
 	if (r5_trace_calls) {
