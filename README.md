@@ -32,18 +32,23 @@ Details and options: [docs/INSTALL.md](docs/INSTALL.md).
 Goal 1, the whole R5 desktop in a window:
 
 - Works: R5's app_server draws into the Renku window; registrar,
-  input_server, Tracker (desktop icons) and Deskbar start; the desktop
-  is up about 6 seconds after `run-r5.sh`. Tested on a clean
-  32-bit Renku VM with the BeOS 5.0.3 Pro CD.
+  input_server, Tracker and Deskbar start, about 6 seconds after "BeOS R5"
+  is picked in Renku's Deskbar. Keyboard and mouse work. In two scripted
+  sessions on a clean 32-bit Renku VM (BeOS 5.0.3 Pro CD) these all worked:
+  Tracker windows, new folder and rename, StyledEdit save, ShowImage,
+  Terminal commands and Ctrl+C, MediaPlayer, the preferences, copy and paste
+  both ways with Renku, a screen mode change, quitting and killing apps,
+  Shut Down and starting again. Details: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - Sound: R5's media_server and mixer play through Renku's sound
   (MediaPlayer, system beeps, BSoundPlayer apps, and the old sound API
   of older apps through R5's audio_server; checked with captured test
   tones), MIDI (MidiPlayer, with R5's midi_server). Recording takes
   Renku's default input (mono, one channel, as R5 does with such cards);
   SoundRecorder records and plays back.
-- Not there yet: keyboard and mouse (the `r5host_input` add-on is in
-  progress), launching R5 apps from Tracker and Deskbar (untested),
-  and the other R5 servers (net, print, mail).
+- Rough edges: Tracker's Alt+E (Edit Name) does nothing (the File menu
+  item works); R5 sees Renku's whole boot disk (read-only); `uname` in R5's
+  Terminal says Haiku. The other R5 servers (net, print, mail) are not
+  started.
 - Only the BeOS 5.0.3 x86 app_server is known to the patch table;
   r5setup refuses any other.
 
