@@ -56,6 +56,29 @@ r5_top_name(const char* s)
 }
 
 
+/*!	Renku's own entry of /boot that an R5 top directory hides (its home):
+	R5 sees it as /boot/renku-home. If s starts with such a name followed
+	by '/' or the end, that name's length, else 0. */
+size_t
+r5_renku_alias(const char* s)
+{
+	size_t length;
+	if (strncmp(s, R5_RENKU_ALIAS, sizeof(R5_RENKU_ALIAS) - 1) != 0)
+		return 0;
+	length = r5_top_name(s + sizeof(R5_RENKU_ALIAS) - 1);
+	return length > 0 ? length + sizeof(R5_RENKU_ALIAS) - 1 : 0;
+}
+
+
+/*!	A name in /boot that r5_path() maps: R5's or an alias. */
+size_t
+r5_boot_name(const char* s)
+{
+	size_t length = r5_renku_alias(s);
+	return length > 0 ? length : r5_top_name(s);
+}
+
+
 /*!	R5's top directory number i (from 0), or NULL after the last. */
 const char*
 r5_top_name_at(int i)
@@ -111,6 +134,10 @@ r5_path(const char* path, char* buffer, size_t size)
 	}
 	if (r5_unix_path(path, buffer, size) != NULL)
 		return buffer;
+	if (strncmp(path, "/boot/", 6) == 0 && r5_renku_alias(path + 6) > 0) {
+		return r5_format_path(buffer, size, "/boot/%s%s", "",
+			path + 6 + sizeof(R5_RENKU_ALIAS) - 1);
+	}
 	if (strncmp(path, "/boot/", 6) == 0 && r5_top_name(path + 6) > 0)
 		return r5_format_path(buffer, size, "%s%s", r5_root(), path + 5);
 	return path;
@@ -136,13 +163,20 @@ r5_unix_path(const char* path, char* buffer, size_t size)
 
 
 /*!	The R5 path for a Renku path: R5_ROOT/X becomes /boot/X for R5's boot
-	directories (r5_path() maps them forward again). */
+	directories, Renku's /boot/X /boot/renku-X (r5_path() maps them
+	forward again). */
 const char*
 r5_unmap_path(const char* path, char* buffer, size_t size)
 {
 	const char* root = r5_root();
 	size_t length = strlen(root);
 
+	if (path != NULL && strncmp(path, "/boot/", 6) == 0
+		&& r5_top_name(path + 6) > 0) {
+		/* Renku's own /boot/home */
+		return r5_format_path(buffer, size, "/boot/" R5_RENKU_ALIAS "%s%s",
+			path + 6, "");
+	}
 	if (path == NULL || strncmp(path, root, length) != 0
 		|| path[length] != '/' || r5_top_name(path + length + 1) == 0)
 		return path;
