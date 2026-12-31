@@ -435,8 +435,15 @@ r5_fork_child(void)
 			sSlotUsed[i] = 0;
 	}
 	sFreeAltCount = 0;
-	if (sCurrent != NULL)
+	if (sCurrent != NULL) {
 		sCurrent->id = find_thread(NULL);
+		/* A forked team starts with an empty LDT: the child's %fs
+		   selector needs its entry again before sigreturn loads it. */
+		set_tls_segment(sCurrent->slot);
+		uint32_t* tls = (uint32_t*)r5_ptr(sTlsBase
+			+ sCurrent->slot * TLS_BYTES);
+		tls[1] = (uint32_t)sCurrent->id;
+	}
 }
 
 
@@ -488,6 +495,13 @@ describe_context(char* text, int size, const char* what, const char* why,
 }
 
 
+/* kobj: ends the R5 world if the crashed team was one of its servers */
+__attribute__((weak)) void
+r5_team_crashed(void)
+{
+}
+
+
 void
 r5_crash(const char* why, void* opaque)
 {
@@ -504,6 +518,7 @@ r5_crash(const char* why, void* opaque)
 		write(fd, text, length);
 		close(fd);
 	}
+	r5_team_crashed();
 	_exit(128 + SIGSEGV);
 }
 
@@ -723,8 +738,13 @@ r5_cpu_init(const char* program)
 	memset(&action, 0, sizeof(action));
 	action.sa_sigaction = trap_handler;
 	action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	sigemptyset(&action.sa_mask);
+	/* Other signals wait while an R5 call runs: they stay pending and
+	   come into 32-bit code right after sigreturn (a blocking call isn't
+	   interrupted by them, which R5 code rarely relied on). */
+	sigfillset(&action.sa_mask);
 	int traps[] = { SIGILL, SIGSEGV, SIGBUS, SIGFPE, SIGTRAP };
+	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
+		sigdelset(&action.sa_mask, traps[i]);
 	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
 		sigaction(traps[i], &action, NULL);
 	if (r5_trace_calls) {
