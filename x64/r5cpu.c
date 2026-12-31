@@ -123,6 +123,28 @@ dispatch(ucontext_t* context)
 
 	call_entry* entry = call.number < R5_CALLS && sCalls != NULL
 		? &sCalls[call.number] : NULL;
+	static int heapDiff = -1;
+	static uint8_t* snapshot;
+	uint32_t heapStart = 0, heapSize = 0;
+	if (heapDiff < 0)
+		heapDiff = getenv("R5RUN_HEAPDIFF") != NULL;
+	if (heapDiff) {
+		/* debug: which calls change R5's heap ("heap" area), and where */
+		area_info info;
+		ssize_t cookie = 0;
+		while (get_next_area_info(0, &cookie, &info) == B_OK) {
+			if (strcmp(info.name, "heap") == 0
+				&& (uintptr_t)info.address < 0x100000000ull) {
+				heapStart = (uint32_t)(uintptr_t)info.address;
+				heapSize = info.size;
+				break;
+			}
+		}
+		if (heapSize != 0) {
+			snapshot = realloc(snapshot, heapSize);
+			memcpy(snapshot, r5_ptr(heapStart), heapSize);
+		}
+	}
 	if (entry != NULL && entry->fn != NULL) {
 		if (r5_trace_calls) {
 			char line[256];
@@ -147,6 +169,27 @@ dispatch(ucontext_t* context)
 			entry->warned = 1;
 		fprintf(stderr, "r5run: unimplemented R5 call %#x (%s) at %#x\n",
 			call.number, r5_syscall_name(call.number), call.eip);
+	}
+	if (heapDiff && heapSize != 0) {
+		area_info info;
+		area_id area = area_for(r5_ptr(heapStart));
+		uint32_t size = heapSize;
+		if (area >= 0 && get_area_info(area, &info) == B_OK
+			&& info.size < size)
+			size = info.size;
+		const uint8_t* now = (const uint8_t*)r5_ptr(heapStart);
+		for (uint32_t i = 0; i < size; i++) {
+			if (now[i] == snapshot[i])
+				continue;
+			uint32_t j = i;
+			while (j < size && (now[j] != snapshot[j] || (j + 16 < size
+					&& memcmp(now + j, snapshot + j, 16) != 0)))
+				j++;
+			fprintf(stderr, "[%d] heapdiff %s wrote %#x-%#x (%u bytes)\n",
+				(int)find_thread(NULL), r5_syscall_name(call.number),
+				heapStart + i, heapStart + j, j - i);
+			i = j;
+		}
 	}
 	r->rax = call.eax;
 	r->rdx = call.edx;
@@ -661,6 +704,14 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 	if (sig == SIGILL && tail->trap_number == 13
 		&& r5_check_range(eip, 2, 0) == 0 && op[0] == 0xcd) {
 		if (op[1] == 0x25) {
+			if ((uint32_t)r->rax == 0xfff1) {
+				/* R5RUN_LOGFREE's stub: free(ptr) from the caller */
+				uint32_t* sp = (uint32_t*)r5_ptr((uint32_t)r->rsp);
+				fprintf(stderr, "[%d] free(%#x) from %#x\n",
+					(int)find_thread(NULL), sp[1], sp[0]);
+				r->rip = eip + 2;
+				return;
+			}
 			if ((uint32_t)r->rax == R5RUN_SIGRETURN)
 				r5_sigreturn(context);
 			else
