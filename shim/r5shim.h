@@ -18,6 +18,11 @@ const char* r5_root(void);
 	of them in the shim. */
 size_t r5_top_name(const char* s);
 
+/*!	snprintf of a path with two strings into buffer; "" if it doesn't fit,
+	so a cut path never names another file. Returns buffer. */
+const char* r5_format_path(char* buffer, size_t size, const char* format,
+	const char* a, const char* b);
+
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
 const char* r5_path(const char* path, char* buffer, size_t size);
 
@@ -49,12 +54,11 @@ void r5_to_stat(const struct stat* st, r5_stat* r5);
 void r5_notify_target(port_id port, int32 token, int create,
 	port_id* kernelPort, int32* kernelToken);
 
-/*!	The R5 path for a Renku path under R5_ROOT: in buffer, or path itself
-	(kernel.c). */
+/*!	The R5 path for a Renku path under R5_ROOT: in buffer, or path itself. */
 const char* r5_unmap_path(const char* path, char* buffer, size_t size);
 
 /*!	Renku's system files (/boot/system, the /boot root) are read-only to
-	R5 (kernel.c): whether an entry or an fd is one of them, remembering
+	R5 (r5paths.c): whether an entry or an fd is one of them, remembering
 	fds, logging a refusal (returns B_NOT_ALLOWED), R5's own volumes. */
 int r5_protected_entry(int fd, const char* path);
 int r5_protected_ref(dev_t device, ino_t directory);
@@ -83,10 +87,10 @@ char** r5_tty_child_env(char** env);
 void r5_tty_child_started(thread_id child, char** env, char** childEnv);
 
 /*!	Whether fd is a disk device open for writing, which R5 programs must
-	not have: R5 never writes Renku's disks (apps.c). */
+	not have: R5 never writes Renku's disks (r5paths.c). */
 int r5_is_written_disk(int fd);
 
-/*!	R5's /bin or /etc file for path, in buffer, or NULL (apps.c). */
+/*!	R5's /bin or /etc file for path, in buffer, or NULL (r5paths.c). */
 const char* r5_unix_path(const char* path, char* buffer, size_t size);
 
 /*!	Environment for a program at path: without the shim for Renku programs. */

@@ -30,91 +30,6 @@
 #define R5_GET_ACCELERANT_SIGNATURE	0x206c
 #define R5_ACCELERANT				"r5host.accelerant"
 
-static const char* kTopNames[] = {
-	"beos", "home", "apps", "preferences", "var", "demos", "optional", NULL
-};
-
-
-size_t
-r5_top_name(const char* s)
-{
-	int i;
-	for (i = 0; kTopNames[i] != NULL; i++) {
-		size_t length = strlen(kTopNames[i]);
-		if (strncmp(s, kTopNames[i], length) == 0
-			&& (s[length] == '\0' || s[length] == '/'))
-			return length;
-	}
-	return 0;
-}
-
-
-const char*
-r5_root(void)
-{
-	const char* root = getenv("R5_ROOT");
-	return root != NULL ? root : "/boot/r5";
-}
-
-
-/*!	The mapped path in buffer; "" (no such file) if it doesn't fit, so a
-	cut path can never name another file. */
-static const char*
-mapped(char* buffer, size_t size, const char* format, const char* a,
-	const char* b)
-{
-	if ((size_t)snprintf(buffer, size, format, a, b) >= size)
-		buffer[0] = '\0';
-	return buffer;
-}
-
-
-/*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
-const char*
-r5_path(const char* path, char* buffer, size_t size)
-{
-	if (path == NULL)
-		return path;
-
-	if (strncmp(path, "/dev/graphics", 13) == 0
-		&& (path[13] == '\0' || path[13] == '/')) {
-		return mapped(buffer, size, "%s/dev/graphics%s", r5_root(), path + 13);
-	}
-	/* On R5, /system is /boot/beos/system (media_addon_server scans
-	   /system/add-ons/media); on Renku it would be Renku's. */
-	if (strncmp(path, "/system", 7) == 0
-		&& (path[7] == '\0' || path[7] == '/')) {
-		return mapped(buffer, size, "%s/beos%s", r5_root(), path);
-	}
-	/* R5's sound drivers see only the R5 world's device (media.c). */
-	if (strncmp(path, "/dev/audio", 10) == 0
-		&& (path[10] == '\0' || path[10] == '/')) {
-		return mapped(buffer, size, "%s/dev/audio%s", r5_root(), path + 10);
-	}
-	if (r5_unix_path(path, buffer, size) != NULL)
-		return buffer;
-	if (strncmp(path, "/boot/", 6) == 0 && r5_top_name(path + 6) > 0)
-		return mapped(buffer, size, "%s%s", r5_root(), path + 5);
-	return path;
-}
-
-
-static int sTrace = -1;
-
-void
-r5_trace(const char* format, ...)
-{
-	va_list args;
-	if (sTrace < 0)
-		sTrace = getenv("R5SHIM_TRACE") != NULL;
-	if (!sTrace)
-		return;
-	va_start(args, format);
-	fputs("r5shim: ", stderr);
-	vfprintf(stderr, format, args);
-	fputc('\n', stderr);
-	va_end(args);
-}
 
 
 static void*
@@ -492,7 +407,7 @@ load_image(int32 argc, const char** argv, const char** env)
 		args[i] = argv[i];
 	args[argc] = NULL;
 	if (strncmp(argv[0], "/system/", 8) == 0) {
-		args[0] = mapped(buffer, sizeof(buffer), "%s/beos%s", r5_root(),
+		args[0] = r5_format_path(buffer, sizeof(buffer), "%s/beos%s", r5_root(),
 			argv[0]);
 	} else
 		args[0] = r5_path(argv[0], buffer, sizeof(buffer));
