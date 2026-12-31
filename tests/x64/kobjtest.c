@@ -5,8 +5,10 @@
  * Tests of r5run's emulated R5 kernel objects, as an R5 program: threads,
  * teams, areas, ports, semaphores, time, signals, load_image, fork.
  * Build on the 32-bit VM with gcc 2.95 (it uses only calls R5's libroot
- * has): gcc -O -o kobjtest tests/x64/kobjtest.c
+ * has; R5's own for _kshutdown_):
+ *   gcc -O -o kobjtest tests/x64/kobjtest.c /boot/r5/beos/system/lib/libroot.so
  * Run on 64-bit Renku: r5run /path/to/kobjtest
+ * "kobjtest shutdown" (by hand) ends the whole R5 world.
  * Prints one line per check, "ok" or "FAIL", and exits with the failures.
  */
 
@@ -209,6 +211,12 @@ main(int argc, char** argv)
 	if (argc > 1 && strcmp(argv[1], "debugger") == 0) {
 		debugger("kobjtest asked for it");
 		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "shutdown") == 0) {
+		/* run by hand: ends every R5 team (and r5host), not Renku's */
+		extern status_t _kshutdown_(int reboot);
+		_kshutdown_(false);
+		return 99;
 	}
 	if (argc > 1 && strcmp(argv[1], "exec") == 0) {
 		/* R5's path, mapped into the R5 world */
