@@ -35,10 +35,6 @@ int r5_tty_ioctl(int fd, unsigned long op, void* buffer,
 char** r5_tty_child_env(char** env);
 void r5_tty_child_started(thread_id child, char** env, char** childEnv);
 
-/*!	Whether fd is a disk device open for writing, which R5 programs must
-	not have: R5 never writes Renku's disks (apps.c). */
-int r5_is_written_disk(int fd);
-
 /*!	R5's /bin or /etc file for path, in buffer, or NULL (apps.c). */
 const char* r5_unix_path(const char* path, char* buffer, size_t size);
 
