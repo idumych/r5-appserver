@@ -81,6 +81,11 @@ int32_t r5_thread_id(void);
 /*!	The number R5's exit_thread call has (set by the table; the exit stub
 	of new threads uses it). Default 0xd. */
 extern uint32_t r5_exit_thread_number;
+/*!	The 32-bit stack of an R5 thread (for thread_info), 0 or -1. */
+int r5_thread_stack(int32_t thread, uint32_t* base, uint32_t* end);
+/*!	Called in the child of R5's fork, before it returns to 32-bit code:
+	resets core's per-thread bookkeeping (the child has one thread). */
+void r5_fork_child(void);
 
 /*!	Ends the team because R5 code crashed or called debugger(): writes a
 	report (registers, stack, images) to stderr and
@@ -92,6 +97,12 @@ void r5_crash(const char* why, void* context) __attribute__((noreturn));
 /*!	kobj: the R5 handler address for sig (0 = SIG_DFL, 1 = SIG_IGN), with
 	R5's sa_flags and userdata. */
 uint32_t r5_signal_handler(int sig, uint32_t* flags, uint32_t* userData);
+/*!	core: the host handler kobj installs (SA_SIGINFO | SA_ONSTACK) for a
+	signal R5 code handles; it delivers the signal into 32-bit code. The
+	trap signals (SIGILL, SIGSEGV, SIGBUS, SIGFPE, SIGTRAP) are core's.
+	Declared with void* so this header needs no <signal.h>:
+	void r5_host_signal(int sig, siginfo_t* info, void* context). */
+void r5_host_signal(int sig, void* info, void* context);
 
 /* Images ---------------------------------------------------------------
 	R5's image_info, 1076 bytes, as R5's _get_next_image_info fills it.
@@ -126,7 +137,7 @@ int r5_nth_image_symbol(int32_t image, int32_t n, char* name,
 /*!	image >= 0: that image (cookie unused). image -1: the next image after
 	*cookie (start with 0). Returns 0 (B_OK) or B_BAD_VALUE / B_ENTRY_NOT_FOUND
 	style errors. */
-int r5_image_info(int32_t image, int32_t* cookie, r5_image_info* out);
+int r5_get_image_info(int32_t image, int32_t* cookie, r5_image_info* out);
 
 #ifdef __cplusplus
 }
