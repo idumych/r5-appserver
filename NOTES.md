@@ -180,3 +180,28 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 - Tested on r5as4 with AUDIO=wav: tests/r5tone.cpp at 440 Hz, 5 s, no dropouts, level 0.177 against
   0.250 for the same tone from a Renku program (R5's mixer is 3 dB lower); BeStartup.wav in
   MediaPlayer; beep; the Media preferences show "Renku sound"; SoundRecorder starts.
+
+## Tracker as a file manager (tested on r5as2)
+- Live updates work with no change to notify.c: create, mkdir, rename, rmdir, append (size) and rm,
+  from Renku and from the R5 shell, all show up in open Tracker windows. Find (by name) with live
+  results updates too. Cosmetic: Path columns and Get Info show real paths (/boot/r5/home/...).
+- MIME and launching: double-clicking a text file opens StyledEdit; a JPEG opens ShowImage and shows
+  it (work/showimage.png). R5's database sends image/gif to NetPositive (stock R5), and R5 has no GIF
+  translator, so ShowImage cannot open GIFs. Open With... lists NetPositive, ShowImage, DiskProbe,
+  FileTypes, ZipOMatic. Be menu > Applications lists the apps and launches them (Clock;
+  work/bemenu-apps.png).
+- Drag and drop: dragging between windows moves; holding the left Windows key (R5's Option) copies
+  (work/copy-drag.png). Duplicate keeps attributes. Move to Trash, Empty Trash, Get Info and the
+  Attributes menu work, including type-specific columns (Person > Company shows META:company;
+  work/attr-columns.png). A right-button drag does nothing in a list view.
+- Tracker's automount of the R5 CD is refused by the shim's mount() guard (a mount would be
+  system-wide); Renku can mount the CD itself.
+- Hangs: the app_server sometimes deadlocks after an app quits or a window thread ends (all window
+  lock users wait in ReadLock, one thread in WriteLock). The cause is app_server's xgetpid() cache
+  (stack page -> thread id); Renku reuses a dead thread's stack at once. The apps agent patches it.
+- Once, Tracker crashed in _CEventPort_::GenerateMessage (libbe 0x138546, reading just below the
+  client's event area) during a modifier-key drag, and the app_server then crashed freeing that
+  window's SEventPort (0x39568), which ended the world. Not reproduced since; it may be the same lock
+  bug.
+- Killed apps: the app_server removes their windows at once; the registrar polls, so the Deskbar
+  entry goes within about 25 s. Windows that stay are the deadlock above, not missing cleanup.
