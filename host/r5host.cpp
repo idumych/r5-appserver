@@ -622,6 +622,23 @@ seed_key_map()
 }
 
 
+/*!	Is this team an R5 program? On 32-bit Renku R5 programs run directly
+	("R5_ROOT/beos/..."), on 64-bit Renku under r5run ("…/r5run R5_ROOT/…").
+*/
+static bool
+is_r5_team(const char* args, const char* prefix)
+{
+	size_t length = strlen(prefix);
+	if (strncmp(args, prefix, length) == 0)
+		return true;
+	const char* space = strchr(args, ' ');
+	if (space == NULL || space - args < 5
+		|| strncmp(space - 5, "r5run", 5) != 0)
+		return false;
+	return strncmp(space + 1, prefix, length) == 0;
+}
+
+
 /*!	Closing the window ends the R5 world: every team started from R5_ROOT. */
 static void
 stop_r5_world()
@@ -629,12 +646,11 @@ stop_r5_world()
 	const char* root = getenv("R5_ROOT");
 	char prefix[B_PATH_NAME_LENGTH];
 	snprintf(prefix, sizeof(prefix), "%s/", root != NULL ? root : "/boot/r5");
-	size_t length = strlen(prefix);
 
 	int32 cookie = 0;
 	team_info info;
 	while (get_next_team_info(&cookie, &info) == B_OK) {
-		if (strncmp(info.args, prefix, length) == 0)
+		if (is_r5_team(info.args, prefix))
 			kill_team(info.team);
 	}
 }
