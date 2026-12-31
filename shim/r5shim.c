@@ -46,6 +46,18 @@ r5_root(void)
 }
 
 
+/*!	The mapped path in buffer; "" (no such file) if it doesn't fit, so a
+	cut path can never name another file. */
+static const char*
+mapped(char* buffer, size_t size, const char* format, const char* a,
+	const char* b)
+{
+	if ((size_t)snprintf(buffer, size, format, a, b) >= size)
+		buffer[0] = '\0';
+	return buffer;
+}
+
+
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
 const char*
 r5_path(const char* path, char* buffer, size_t size)
@@ -56,21 +68,18 @@ r5_path(const char* path, char* buffer, size_t size)
 
 	if (strncmp(path, "/dev/graphics", 13) == 0
 		&& (path[13] == '\0' || path[13] == '/')) {
-		snprintf(buffer, size, "%s/dev/graphics%s", r5_root(), path + 13);
-		return buffer;
+		return mapped(buffer, size, "%s/dev/graphics%s", r5_root(), path + 13);
 	}
 	/* On R5, /system is /boot/beos/system (media_addon_server scans
 	   /system/add-ons/media); on Renku it would be Renku's. */
 	if (strncmp(path, "/system", 7) == 0
 		&& (path[7] == '\0' || path[7] == '/')) {
-		snprintf(buffer, size, "%s/beos%s", r5_root(), path);
-		return buffer;
+		return mapped(buffer, size, "%s/beos%s", r5_root(), path);
 	}
 	/* R5's sound drivers see only the R5 world's device (media.c). */
 	if (strncmp(path, "/dev/audio", 10) == 0
 		&& (path[10] == '\0' || path[10] == '/')) {
-		snprintf(buffer, size, "%s/dev/audio%s", r5_root(), path + 10);
-		return buffer;
+		return mapped(buffer, size, "%s/dev/audio%s", r5_root(), path + 10);
 	}
 	if (r5_unix_path(path, buffer, size) != NULL)
 		return buffer;
@@ -78,8 +87,7 @@ r5_path(const char* path, char* buffer, size_t size)
 		size_t length = strlen(kPrefixes[i]);
 		if (strncmp(path, kPrefixes[i], length) == 0
 			&& (path[length] == '\0' || path[length] == '/')) {
-			snprintf(buffer, size, "%s%s", r5_root(), path + 5);
-			return buffer;
+			return mapped(buffer, size, "%s%s", r5_root(), path + 5);
 		}
 	}
 	return path;
@@ -278,9 +286,17 @@ fopen(const char* path, const char* mode)
 {
 	static FILE* (*real)(const char*, const char*);
 	char buffer[B_PATH_NAME_LENGTH];
+	FILE* file;
 	if (real == NULL)
 		real = (FILE* (*)(const char*, const char*))next("fopen");
-	return real(r5_path(path, buffer, sizeof(buffer)), mode);
+	path = r5_path(path, buffer, sizeof(buffer));
+	file = real(path, mode);
+	/* Renku's fopen() doesn't come through open() above. */
+	if (file != NULL && r5_is_written_disk(fileno(file))) {
+		fclose(file);
+		file = real(path, "r");
+	}
+	return file;
 }
 
 
@@ -344,8 +360,8 @@ load_image(int32 argc, const char** argv, const char** env)
 		args[i] = argv[i];
 	args[argc] = NULL;
 	if (strncmp(argv[0], "/system/", 8) == 0) {
-		snprintf(buffer, sizeof(buffer), "%s/beos%s", r5_root(), argv[0]);
-		args[0] = buffer;
+		args[0] = mapped(buffer, sizeof(buffer), "%s/beos%s", r5_root(),
+			argv[0]);
 	} else
 		args[0] = r5_path(argv[0], buffer, sizeof(buffer));
 	{
@@ -455,7 +471,7 @@ find_directory(directory_which which, dev_t volume, bool createIt,
 	}
 	directory = r5_directory(which);
 	trace("find_directory %d", (int)which);
-	if (directory == NULL)
+	if (directory == NULL || path == NULL || length <= 0)
 		return B_BAD_VALUE;
 	if (snprintf(path, length, "%s%s", r5_root(), directory) >= length)
 		return B_BUFFER_OVERFLOW;

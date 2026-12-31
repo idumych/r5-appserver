@@ -443,16 +443,82 @@ int
 kill(pid_t pid, int signal)
 {
 	static int (*real)(pid_t, int);
+	/* For R5 code getpid() is a thread id (apps.c), so pid may be one. */
 	if (signal != 0 && (pid <= 0 ? pid != -getpid()
-			: !may_kill_team(pid, "kill"))) {
+			: !may_kill_thread(pid, "kill"))) {
 		if (pid <= 0)
 			fprintf(stderr, "r5shim: kill(%ld) refused\n", (long)pid);
 		errno = EPERM;
 		return -1;
 	}
+	if (pid > 0) {
+		/* Renku's kill() takes only teams; R5's took threads too. */
+		team_info team;
+		thread_info thread;
+		if (get_team_info(pid, &team) != B_OK
+			&& get_thread_info(pid, &thread) == B_OK)
+			return send_signal(pid, signal);
+	}
 	if (real == NULL)
 		real = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
 	return real(pid, signal);
+}
+
+
+/*!	Suspending or reprioritizing a Renku thread, or deleting a Renku port
+	or semaphore, would hurt Renku programs; Renku allows all of them
+	across teams. */
+status_t
+suspend_thread(thread_id thread)
+{
+	static status_t (*real)(thread_id);
+	if (!may_kill_thread(thread, "suspend_thread"))
+		return B_NOT_ALLOWED;
+	if (real == NULL)
+		real = (status_t (*)(thread_id))dlsym(RTLD_NEXT, "suspend_thread");
+	return real(thread);
+}
+
+
+status_t
+set_thread_priority(thread_id thread, int32 priority)
+{
+	static status_t (*real)(thread_id, int32);
+	if (!may_kill_thread(thread, "set_thread_priority"))
+		return B_NOT_ALLOWED;
+	if (real == NULL) {
+		real = (status_t (*)(thread_id, int32))dlsym(RTLD_NEXT,
+			"set_thread_priority");
+	}
+	return real(thread, priority);
+}
+
+
+status_t
+delete_port(port_id port)
+{
+	static status_t (*real)(port_id);
+	port_info info;
+	if (get_port_info(port, &info) == B_OK
+		&& !may_kill_team(info.team, "delete_port"))
+		return B_NOT_ALLOWED;
+	if (real == NULL)
+		real = (status_t (*)(port_id))dlsym(RTLD_NEXT, "delete_port");
+	return real(port);
+}
+
+
+status_t
+delete_sem(sem_id sem)
+{
+	static status_t (*real)(sem_id);
+	sem_info info;
+	if (get_sem_info(sem, &info) == B_OK
+		&& !may_kill_team(info.team, "delete_sem"))
+		return B_NOT_ALLOWED;
+	if (real == NULL)
+		real = (status_t (*)(sem_id))dlsym(RTLD_NEXT, "delete_sem");
+	return real(sem);
 }
 
 
