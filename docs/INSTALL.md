@@ -40,7 +40,8 @@ It finds the x86 BFS volume, mounts it read-only, copies `beos`, `home`,
   private calls,
 - makes `/boot/r5/lib` (links to R5's libraries except libroot and libnet,
   plus `libr5shim.so`),
-- installs `r5host.accelerant`, `dev/graphics/r5host` and the
+- installs `r5host.accelerant`, `dev/graphics/r5host`, the sound device
+  `dev/audio/multi/r5host/1` and the
   `r5host_input` input device (R5's own keyboard and mouse devices move
   to `devices.r5`).
 
@@ -68,7 +69,9 @@ After updating the package, "BeOS R5" refreshes the shim and add-ons in
 The desktop (Tracker icons, Deskbar) is up about 6 seconds after
 `run-r5.sh` starts, the first time and after.
 
-Keyboard and mouse need `r5host_input` (in the package). From source,
-build.sh can only link it once `/boot/r5` exists, so on a new system run
-build.sh, r5setup, then build.sh and r5setup (no source) once more.
-Without it r5setup warns and R5 runs without input.
+## Sound
+
+R5's own media_server, mixer and multi_audio add-on run in the R5 world.
+Its only sound card is "Renku sound" (the shim); `r5audio`, which
+run-r5.sh starts, plays it through Renku's media kit. R5 never sees
+Renku's sound hardware. Playback only: the card's input records silence.

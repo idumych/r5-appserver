@@ -35,9 +35,12 @@ Goal 1, the whole R5 desktop in a window:
   input_server, Tracker (desktop icons) and Deskbar start; the desktop
   is up about 6 seconds after `run-r5.sh`. Tested on a clean
   32-bit Renku VM with the BeOS 5.0.3 Pro CD.
+- Sound: R5's media_server and mixer play through Renku's sound
+  (MediaPlayer, system beeps, BSoundPlayer apps; checked with a captured
+  test tone). No recording: the R5 world's input records silence.
 - Not there yet: keyboard and mouse (the `r5host_input` add-on is in
   progress), launching R5 apps from Tracker and Deskbar (untested),
-  and the other R5 servers (media, net, print, mail).
+  and the other R5 servers (net, print, mail).
 - Only the BeOS 5.0.3 x86 app_server is known to the patch table;
   r5setup refuses any other.
 

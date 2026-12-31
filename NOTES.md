@@ -156,3 +156,27 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   Renku Deskbar > Applications > "BeOS R5" brings up the R5 desktop (work/package-launch.png).
   Dropping the hpkg into /boot/system/packages on r5as2 asked to update haiku from the repo instead
   (that VM's haiku_devel is a different hrev than haiku); `pkgman install` was fine.
+
+## Sound (shim/media.c, media/r5audio.cpp)
+- R5's multi_audio.media_addon scans /dev/audio/multi (opendir/stat/readdir; any non-directory is a
+  device). The shim maps R5's /dev/audio to R5_ROOT/dev/audio, where r5setup puts one plain file,
+  multi/r5host/1; ioctls on it (matched by device and node) are answered in media.c. R5 uses
+  GET_DESCRIPTION, GET/SET_ENABLED_CHANNELS, GET/SET_GLOBAL_FORMAT, GET_BUFFERS, BUFFER_EXCHANGE and
+  BUFFER_FORCE_STOP (8020, 8024-8027, 8035, 8038, 8039); info_size of the description is 256.
+- BMultiNode asks for 2 buffers of 128 frames and keeps its own buffer index, so each exchange plays
+  the buffer whose contents changed (else the next in turn), then sleeps until that buffer's end on
+  the system clock. Samples go to a ring area that r5audio creates ("r5audio ring", 16-bit stereo,
+  44.1 kHz); r5audio's BSoundPlayer reads it, starting at 2048 frames queued and skipping ahead past
+  8192 (the two clocks drift). With no r5audio the shim drops the sound.
+- media_addon_server scans /system/add-ons/media; on Renku /system is Renku's, so the shim maps R5's
+  /system to R5_ROOT/beos/system.
+- Decoders: media_server binds formats to the path each decoder reports for itself
+  (_get_image_info), and an app's libmedia looks decoders up under /boot/beos/...; add-ons loaded
+  from R5_ROOT reported /boot/r5/beos/..., so nothing matched ("no codec for audio encoding ''").
+  Add-on image names are now reported as R5 paths.
+- Killed media servers leave 0-byte settings files (MDefaultManager, ...), which media_server then
+  reports as damaged; run-r5.sh should remove them before starting it.
+- R5's audio_server (old sound API) finds no /dev/audio/old device, says so and crashes on exit.
+- Tested on r5as4 with AUDIO=wav: tests/r5tone.cpp at 440 Hz, 5 s, no dropouts, level 0.177 against
+  0.250 for the same tone from a Renku program (R5's mixer is 3 dB lower); BeStartup.wav in
+  MediaPlayer; beep; the Media preferences show "Renku sound"; SoundRecorder starts.

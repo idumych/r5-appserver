@@ -11,7 +11,7 @@ ARCH=$(getarch)
 OUT=$(pwd)/r5world-$VERSION-$REVISION-$ARCH.hpkg
 APP=apps/R5World
 
-for f in libr5shim.so r5host r5host.accelerant r5host_input r5setup r5shot; do
+for f in libr5shim.so r5host r5host.accelerant r5host_input r5audio r5setup r5shot; do
 	[ -f "build/$f" ] || { echo "build-hpkg: build/$f missing; run build.sh first" >&2; exit 1; }
 done
 
@@ -27,7 +27,7 @@ mkdir -p "$PKG/$APP/build" "$PKG/bin" "$PKG/data/deskbar/menu/Applications" \
 	"$PKG/documentation/packages/r5world"
 cp build/R5World "$PKG/$APP/R5World"
 mimeset -f "$PKG/$APP/R5World"
-for f in libr5shim.so r5host r5host.accelerant r5host_input r5setup r5shot; do
+for f in libr5shim.so r5host r5host.accelerant r5host_input r5audio r5setup r5shot; do
 	cp "build/$f" "$PKG/$APP/build/$f"
 done
 cp run-r5.sh stop-r5.sh "$PKG/$APP/"
