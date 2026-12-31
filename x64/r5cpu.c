@@ -582,19 +582,33 @@ r5_sigreturn(ucontext_t* context)
 }
 
 
+/* Signals that came while this thread was in r5run's own code (a call
+   blocked in the trap handler): delivered on the trap's way out. */
+static __thread uint64_t sPendingSignals;
+
+
 void
 r5_host_signal(int sig, void* info, void* opaque)
 {
 	(void)info;
 	ucontext_t* context = (ucontext_t*)opaque;
 	if (tail_of(context)->cs != CODE32) {
-		/* shortcut: in r5run's own code (a call blocked in the trap
-		   handler) the call returns B_INTERRUPTED and the signal is lost
-		   for R5; a pending-signal queue delivered on the trap's way out
-		   would fix that. */
+		if (sig > 0 && sig < 64)
+			sPendingSignals |= 1ull << sig;
 		return;
 	}
 	deliver_r5_signal(sig, context);
+}
+
+
+static void
+deliver_pending(ucontext_t* context)
+{
+	while (sPendingSignals != 0) {
+		int sig = __builtin_ctzll(sPendingSignals);
+		sPendingSignals &= ~(1ull << sig);
+		deliver_r5_signal(sig, context);
+	}
 }
 
 
@@ -619,6 +633,8 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 				r5_sigreturn(context);
 			else
 				dispatch(context);
+			if (sPendingSignals != 0)
+				deliver_pending(context);
 			return;
 		}
 		if (op[1] == 0x26) {
