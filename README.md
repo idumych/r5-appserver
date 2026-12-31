@@ -38,9 +38,9 @@ Goal 1, the whole R5 desktop in a window:
 - Sound: R5's media_server and mixer play through Renku's sound
   (MediaPlayer, system beeps, BSoundPlayer apps, and the old sound API
   of older apps through R5's audio_server; checked with captured test
-  tones). Recording takes Renku's default input (mono, one channel, as
-  R5 does with such cards); R5's SoundRecorder still crashes as soon as
-  the input isn't silent.
+  tones), MIDI (MidiPlayer, with R5's midi_server). Recording takes
+  Renku's default input (mono, one channel, as R5 does with such cards);
+  SoundRecorder records and plays back.
 - Not there yet: keyboard and mouse (the `r5host_input` add-on is in
   progress), launching R5 apps from Tracker and Deskbar (untested),
   and the other R5 servers (net, print, mail).

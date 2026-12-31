@@ -275,14 +275,22 @@ _any_socket_get_trans(void)
 /*!	R5 put user areas up to 0xe0000000; Renku's 32-bit kernel starts at
 	0x80000000. R5 libbe clones the app_server's heaps with B_BASE_ADDRESS
 	hints of 0xd0000000, 0xde000000 and 0xdf000000, which Renku refuses.
-	Such hints become B_ANY_ADDRESS: libbe keeps the address it gets.
+	Such hints move down by 0x80000000 (0x50000000, 0x5e000000,
+	0x5f000000; nothing else lives there, and karea.c's pool starts at
+	0x60000000). The room matters: the app_server grows an app's heap with
+	resize_area, which fails when the app's clone can't grow in place; an
+	anywhere clone sat among the libraries and stopped at about 1.4 MB, so
+	SoundRecorder's bitmaps got no memory. libbe keeps the address it gets.
 */
 static uint32
 r5_address_spec(void** address, uint32 spec)
 {
 	if (spec == B_BASE_ADDRESS && address != NULL
-		&& (addr_t)*address >= 0x80000000)
-		return B_ANY_ADDRESS;
+		&& (addr_t)*address >= 0x80000000) {
+		if ((addr_t)*address >= 0xe0000000)
+			return B_ANY_ADDRESS;
+		*address = (void*)((addr_t)*address - 0x80000000);
+	}
 	return spec;
 }
 

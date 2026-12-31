@@ -192,9 +192,14 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   fed a 1 kHz tone from the host, tests/r5oldrec.cpp records 1000 Hz at unity level, 0 dropouts, and
   the recording plays back in MediaPlayer. Media preferences: the Renku sound page (Setup, About)
   works and a new default buffer size (512) is used after a restart.
-- Not working: SoundRecorder crashes as soon as the input is not silent: its level meter and scope
-  bitmaps (357x103 B_RGB32) come back with Bits() NULL and InitCheck 0x8000600e. MidiPlayer never
-  opens its window (its main thread waits forever after the synth starts).
+- SoundRecorder records the input and plays it back. Its bitmaps used to come back with Bits() NULL
+  (InitCheck 0x8000600e): the app_server grows an app's heap with resize_area, which also grows the
+  app's clone of it, and the clone (placed anywhere, among the libraries) couldn't grow past about
+  1.4 MB. The app_server's own window was fine. libbe's heap clone hints now move down by
+  0x80000000 (rw heap 0x50000000) instead of becoming B_ANY_ADDRESS, so the clone has room.
+- MidiPlayer needs R5's midi_server: without it, libmidi2's BMidiPort destructor calls debugger()
+  ("fRefCount is -1 in BMidiEndpoint destructor") and Renku's crash alert waits, so it looked like a
+  hang. With midi_server running, MidiPlayer opens and plays a MIDI file.
 - Tested on r5as4 with AUDIO=wav: tests/r5tone.cpp at 440 Hz, 5 s, no dropouts, level 0.177 against
   0.250 for the same tone from a Renku program (R5's mixer is 3 dB lower); BeStartup.wav in
   MediaPlayer; beep; the Media preferences show "Renku sound"; SoundRecorder starts.
