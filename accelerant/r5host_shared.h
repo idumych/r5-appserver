@@ -119,4 +119,26 @@ typedef struct r5host_drop_entry {
 R5HOST_CHECK(drop_entry_size, sizeof(r5host_drop_entry) == 272);
 R5HOST_CHECK(drop_entry_directory, offsetof(r5host_drop_entry, directory) == 8);
 
+/* Drag out of R5: r5run (kobj) records the refs of the drag an R5 program
+   starts (BView::DragMessage to the app_server) as Renku paths in this
+   area, which r5host creates; when the Renku pointer leaves r5host's window
+   with a button held, r5host starts a Renku drag of those files. serial is
+   bumped after the rest is written; count 0 means no drag. */
+#define R5HOST_DRAG_AREA		"r5host drag refs"
+#define R5HOST_DRAG_MAGIC		0x52354447	/* 'R5DG' */
+#define R5HOST_DRAG_MAX			16
+#define R5HOST_DRAG_PATH		1024
+
+typedef struct r5host_drag {
+	uint32	magic;
+	uint32	serial;
+	int64	when;			/* system_time() of the write */
+	int32	count;
+	uint32	_pad0;
+	char	paths[R5HOST_DRAG_MAX][R5HOST_DRAG_PATH];	/* Renku paths */
+} r5host_drag;
+
+R5HOST_CHECK(drag_when, offsetof(r5host_drag, when) == 8);
+R5HOST_CHECK(drag_size, sizeof(r5host_drag) == 24 + R5HOST_DRAG_MAX * R5HOST_DRAG_PATH);
+
 #endif	/* R5HOST_SHARED_H */

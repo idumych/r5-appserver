@@ -34,6 +34,7 @@ static const uint32 kRefresh = 'rfsh';
 static const uint32 kFromR5 = 'r5cl';
 
 static port_id sClipToR5 = -1, sClipToRenku = -1;
+static r5host_drag* sDrag = NULL;
 
 
 class ScreenView : public BView {
@@ -264,7 +265,8 @@ public:
 				| B_QUIT_ON_WINDOW_CLOSE),
 		fIdle(0),
 		fTick(0),
-		fCursorSerial(0)
+		fCursorSerial(0),
+		fDragSerial(0)
 	{
 		fView = new ScreenView(Bounds(), shared);
 		AddChild(fView);
@@ -295,6 +297,10 @@ public:
 				forward_event(message, fView);
 				return;
 			case B_MOUSE_MOVED:
+				fIdle = 0;
+				forward_event(message, fView);
+				DragOut(message);
+				return;
 			case B_MOUSE_UP:
 			case B_MOUSE_WHEEL_CHANGED:
 				fIdle = 0;
@@ -375,6 +381,40 @@ public:
 		}
 		BCursor cursor(data);
 		fView->SetViewCursor(&cursor);
+	}
+
+	/*!	The pointer left the window with a button held while an R5 program
+		drags files (r5run records them in sDrag): starts a Renku drag of
+		them, so Renku's Tracker copies or moves them on a drop. */
+	void DragOut(BMessage* message)
+	{
+		int32 buttons = 0;
+		BPoint where;
+		if (sDrag == NULL || message->FindInt32("buttons", &buttons) != B_OK
+			|| buttons == 0 || message->FindPoint("be:view_where", &where)
+				!= B_OK
+			|| fView->Bounds().Contains(where))
+			return;
+		uint32 serial = atomic_get((int32*)&sDrag->serial);
+		int32 count = sDrag->count;
+		if (serial == fDragSerial || count <= 0 || count > R5HOST_DRAG_MAX
+			|| system_time() - sDrag->when > 30000000)
+			return;
+		fDragSerial = serial;
+		BMessage drag(B_SIMPLE_DATA);
+		for (int32 i = 0; i < count; i++) {
+			char path[R5HOST_DRAG_PATH];
+			strlcpy(path, sDrag->paths[i], sizeof(path));
+			entry_ref ref;
+			if (get_ref_for_path(path, &ref) == B_OK)
+				drag.AddRef("refs", &ref);
+		}
+		if (!drag.HasRef("refs"))
+			return;
+		drag.AddInt32("be:actions", B_COPY_TARGET);
+		drag.AddInt32("be:actions", B_MOVE_TARGET);
+		BPoint offset(8, 8);
+		fView->DragMessage(&drag, BRect(where - offset, where + offset));
 	}
 
 	//!	Files dropped on the window: to the r5host_input add-on, which drops
@@ -459,6 +499,7 @@ private:
 	int32		fIdle;
 	uint32		fTick;
 	uint32		fCursorSerial;
+	uint32		fDragSerial;
 };
 
 
@@ -686,6 +727,17 @@ main()
 	shared->space = B_RGB32;
 	shared->magic = R5HOST_MAGIC;
 
+	// Drags out of R5 (r5host_shared.h): written by r5run, read here.
+	void* dragAddress;
+	area_id dragArea = create_area(R5HOST_DRAG_AREA, &dragAddress,
+		B_ANY_ADDRESS, (sizeof(r5host_drag) + B_PAGE_SIZE - 1)
+			& ~(size_t)(B_PAGE_SIZE - 1),
+		B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
+	if (dragArea >= 0) {
+		sDrag = (r5host_drag*)dragAddress;
+		sDrag->magic = R5HOST_DRAG_MAGIC;
+	}
+
 	HostWindow* window = new HostWindow(shared);
 	window->Show();
 
@@ -704,6 +756,8 @@ main()
 	delete_port(sClipToRenku);
 	delete_port(sClipToR5);
 	stop_r5_world();
+	if (dragArea >= 0)
+		delete_area(dragArea);
 	delete_area(area);
 	return 0;
 }
