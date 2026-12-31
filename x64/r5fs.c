@@ -1084,7 +1084,7 @@ r5sys__kstatfs_(r5_call* call)
 	r5_fs_info* r5;
 	int fd = SARG(2);
 	STRING(path, 3);
-	BUFFER(cookie, 1, 4, 1);
+	BUFFER(cookie, 1, ARG(1) != 0 ? 4 : 0, 1);	/* optional */
 	BUFFER(r5info, 4, sizeof(r5_fs_info), 1);
 	if (r5info == NULL) {
 		set_result(call, B_BAD_VALUE);
@@ -1193,7 +1193,6 @@ r5sys__kremove_attr_(r5_call* call)
 {
 	STRING(name, 1);
 	set_result(call, _kremove_attr_(SARG(0), name));
-	r5_trace("_kremove_attr_ %d %s -> %#x", SARG(0), name, call->eax);
 }
 
 
