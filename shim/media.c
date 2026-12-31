@@ -207,9 +207,8 @@ is_our_device(int fd)
 	struct stat st;
 	char path[B_PATH_NAME_LENGTH];
 	if (sNode == (ino_t)-1) {
-		const char* root = getenv("R5_ROOT");
 		snprintf(path, sizeof(path), "%s/dev/audio/multi/r5host/1",
-			root != NULL ? root : "/boot/r5");
+			r5_root());
 		if (_kern_read_stat(-1, path, true, &st, sizeof(st)) != B_OK)
 			return 0;
 		sDevice = st.st_dev;
@@ -540,12 +539,9 @@ status_t
 _get_image_info(image_id id, image_info* info, size_t size)
 {
 	static status_t (*real)(image_id, image_info*, size_t);
-	static const char* kTops[] = { "/beos/", "/home/", "/apps/",
-		"/preferences/", "/var/", "/demos/", "/optional/", NULL };
-	const char* root = getenv("R5_ROOT");
-	size_t length;
+	char unmapped[MAXPATHLEN];
+	const char* name;
 	status_t status;
-	int i;
 
 	if (real == NULL) {
 		real = (status_t (*)(image_id, image_info*, size_t))
@@ -555,18 +551,8 @@ _get_image_info(image_id id, image_info* info, size_t size)
 	if (status != B_OK || size < offsetof(image_info, name) + MAXPATHLEN
 		|| info->type != B_ADD_ON_IMAGE)
 		return status;
-	if (root == NULL)
-		root = "/boot/r5";
-	length = strlen(root);
-	if (strncmp(info->name, root, length) != 0)
-		return status;
-	for (i = 0; kTops[i] != NULL; i++) {
-		if (strncmp(info->name + length, kTops[i], strlen(kTops[i])) == 0) {
-			memmove(info->name + 5, info->name + length,
-				strlen(info->name + length) + 1);
-			memcpy(info->name, "/boot", 5);
-			break;
-		}
-	}
+	name = r5_unmap_path(info->name, unmapped, sizeof(unmapped));
+	if (name != info->name)
+		strlcpy(info->name, name, sizeof(info->name));
 	return status;
 }

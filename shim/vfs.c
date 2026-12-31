@@ -86,43 +86,6 @@ extern status_t	_kern_stop_watching(dev_t device, ino_t node, port_id port,
 #define R5_OPEN_MASK	0x3fff	/* O_RDONLY .. O_NOTRAVERSE, as on Renku */
 
 
-/*!	R5's 60-byte struct stat (see r5shim.c). */
-typedef struct r5_stat {
-	int32		st_dev;
-	int64		st_ino;
-	uint32		st_mode;
-	uint32		st_nlink;
-	uint32		st_uid;
-	uint32		st_gid;
-	int64		st_size;
-	int32		st_rdev;
-	uint32		st_blksize;
-	int32		r5_atime;
-	int32		r5_mtime;
-	int32		r5_ctime;
-	int32		r5_crtime;
-} _PACKED r5_stat;
-
-
-static void
-to_r5(const struct stat* st, r5_stat* r5)
-{
-	r5->st_dev = st->st_dev;
-	r5->st_ino = st->st_ino;
-	r5->st_mode = st->st_mode;
-	r5->st_nlink = st->st_nlink;
-	r5->st_uid = st->st_uid;
-	r5->st_gid = st->st_gid;
-	r5->st_size = st->st_size;
-	r5->st_rdev = st->st_rdev;
-	r5->st_blksize = st->st_blksize;
-	r5->r5_atime = st->st_atim.tv_sec;
-	r5->r5_mtime = st->st_mtim.tv_sec;
-	r5->r5_ctime = st->st_ctim.tv_sec;
-	r5->r5_crtime = st->st_crtim.tv_sec;
-}
-
-
 static void
 from_r5(const r5_stat* r5, struct stat* st)
 {
@@ -138,45 +101,7 @@ from_r5(const r5_stat* r5, struct stat* st)
 }
 
 
-static void
-trace(const char* format, ...)
-{
-	static int sTrace = -1;
-	va_list args;
-	if (sTrace < 0)
-		sTrace = getenv("R5SHIM_TRACE") != NULL;
-	if (!sTrace)
-		return;
-	va_start(args, format);
-	fputs("r5shim: ", stderr);
-	vfprintf(stderr, format, args);
-	fputc('\n', stderr);
-	va_end(args);
-}
-
-
 //	#pragma mark - paths
-
-
-static const char* kBootNames[] = {
-	"beos", "home", "apps", "preferences", "var", "demos", "optional", NULL
-};
-
-
-/*!	Whether the first component of path (or path itself) is one of the R5
-	directories in the boot volume's root. */
-static int
-is_r5_boot_name(const char* path)
-{
-	int i;
-	for (i = 0; kBootNames[i] != NULL; i++) {
-		size_t length = strlen(kBootNames[i]);
-		if (strncmp(path, kBootNames[i], length) == 0
-			&& (path[length] == '\0' || path[length] == '/'))
-			return 1;
-	}
-	return 0;
-}
 
 
 static int
@@ -210,7 +135,7 @@ map_at(int* fd, const char* path, char* buffer, size_t size)
 		return NULL;
 	if (path[0] == '/')
 		return r5_path(path, buffer, size);
-	if (!is_r5_boot_name(path))
+	if (!r5_top_name(path))
 		return path;
 	if (_kern_read_stat(*fd, *fd < 0 ? "." : NULL, true, &st, sizeof(st))
 			!= B_OK
@@ -297,7 +222,7 @@ _kopen_(int fd, const char* path, int openMode, int perms, int coe)
 		return r5_refuse_write("open", path);
 	result = finish_open(_kern_open(fd, path, openMode, perms), coe);
 	r5_set_protected_fd(result, protect);
-	trace("_kopen_ %d %s %#x %#o -> %d", fd, path, openMode, perms, result);
+	r5_trace("_kopen_ %d %s %#x %#o -> %d", fd, path, openMode, perms, result);
 	return result;
 }
 
@@ -306,10 +231,10 @@ int
 _kopen_vn_(dev_t device, ino_t node, const char* name, int openMode, int coe)
 {
 	openMode &= R5_OPEN_MASK;
-	trace("_kopen_vn_ %ld %Ld %s %#x", (long)device, node, name, openMode);
+	r5_trace("_kopen_vn_ %ld %Ld %s %#x", (long)device, node, name, openMode);
 	if (name == NULL)
 		return set_coe(_kern_open_dir_entry_ref(device, node, NULL), coe);
-	if (is_r5_boot_name(name) && is_boot_root(device, node)) {
+	if (r5_top_name(name) && is_boot_root(device, node)) {
 		char full[B_PATH_NAME_LENGTH], buffer[B_PATH_NAME_LENGTH];
 		snprintf(full, sizeof(full), "/boot/%s", name);
 		return finish_open(_kern_open(-1, r5_path(full, buffer,
@@ -332,7 +257,7 @@ _kopendir_(int fd, const char* path, int coe)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
-	trace("_kopendir_ %d %s", fd, path);
+	r5_trace("_kopendir_ %d %s", fd, path);
 	return set_coe(_kern_open_dir(fd, path), coe);
 }
 
@@ -549,9 +474,9 @@ _krstat_(int fd, const char* path, r5_stat* r5, int traverse)
 	path = map_at(&fd, path, buffer, sizeof(buffer));
 	status = _kern_read_stat(fd, path, (traverse & 0xff) != 0, &st,
 		sizeof(st));
-	trace("_krstat_ %d %s %d -> %#x", fd, path, traverse & 0xff, status);
+	r5_trace("_krstat_ %d %s %d -> %#x", fd, path, traverse & 0xff, status);
 	if (status == B_OK)
-		to_r5(&st, r5);
+		r5_to_stat(&st, r5);
 	return status;
 }
 
@@ -563,7 +488,7 @@ _kwstat_(int fd, const char* path, const r5_stat* r5, int mask, int traverse)
 	char buffer[B_PATH_NAME_LENGTH];
 	struct stat st;
 	path = map_at(&fd, path, buffer, sizeof(buffer));
-	trace("_kwstat_ %d %s mask %#x mode %#o", fd, path, mask, r5->st_mode);
+	r5_trace("_kwstat_ %d %s mask %#x mode %#o", fd, path, mask, r5->st_mode);
 	if (r5_protected_entry(fd, path))
 		return r5_refuse_write("wstat", path);
 	from_r5(r5, &st);

@@ -790,29 +790,14 @@ static set_to_func sBPathSetTo;
 const char*
 r5_unmap_path(const char* path, char* buffer, size_t size)
 {
-	static const char* kNames[] = { "beos", "home", "apps", "preferences",
-		"var", "demos", "optional", NULL };
-	const char* root = getenv("R5_ROOT");
-	const char* rest;
-	size_t length;
-	int i;
+	const char* root = r5_root();
+	size_t length = strlen(root);
 
-	if (root == NULL)
-		root = "/boot/r5";
-	length = strlen(root);
 	if (path == NULL || strncmp(path, root, length) != 0
-		|| path[length] != '/')
+		|| path[length] != '/' || r5_top_name(path + length + 1) == 0)
 		return path;
-	rest = path + length + 1;
-	for (i = 0; kNames[i] != NULL; i++) {
-		size_t n = strlen(kNames[i]);
-		if (strncmp(rest, kNames[i], n) == 0
-			&& (rest[n] == '\0' || rest[n] == '/')) {
-			snprintf(buffer, size, "/boot/%s", rest);
-			return buffer;
-		}
-	}
-	return path;
+	snprintf(buffer, size, "/boot/%s", path + length + 1);
+	return buffer;
 }
 
 
@@ -1263,12 +1248,9 @@ r5_refuse_write(const char* what, const char* path)
 int
 r5_own_volume(dev_t device)
 {
-	const char* root = getenv("R5_ROOT");
 	struct stat st;
 	fs_info info;
-	if (root == NULL)
-		root = "/boot/r5";
-	return _kern_read_stat(-1, root, true, &st, sizeof(st)) == B_OK
+	return _kern_read_stat(-1, r5_root(), true, &st, sizeof(st)) == B_OK
 		&& st.st_dev == device && fs_stat_dev(device, &info) == B_OK
 		&& info.root == st.st_ino;
 }

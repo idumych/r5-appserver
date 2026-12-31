@@ -7,7 +7,6 @@
  *   /boot/beos, /boot/home, /boot/apps, ... and /dev/graphics, /dev/audio.
  * - Answers find_directory() with R5's directories.
  * - Tells the app_server that the fake graphics device uses r5host.accelerant.
- * - Stubs R5 private calls Renku lacks (stubs.inc), logging each use.
  */
 
 #include <OS.h>
@@ -29,16 +28,28 @@
 
 
 #define R5_GET_ACCELERANT_SIGNATURE	0x206c
-#define R5_DEVICE_NAME				"r5host"
 #define R5_ACCELERANT				"r5host.accelerant"
 
-static const char* kPrefixes[] = {
-	"/boot/beos", "/boot/home", "/boot/apps", "/boot/preferences",
-	"/boot/var", "/boot/demos", "/boot/optional", NULL
+static const char* kTopNames[] = {
+	"beos", "home", "apps", "preferences", "var", "demos", "optional", NULL
 };
 
 
-static const char*
+size_t
+r5_top_name(const char* s)
+{
+	int i;
+	for (i = 0; kTopNames[i] != NULL; i++) {
+		size_t length = strlen(kTopNames[i]);
+		if (strncmp(s, kTopNames[i], length) == 0
+			&& (s[length] == '\0' || s[length] == '/'))
+			return length;
+	}
+	return 0;
+}
+
+
+const char*
 r5_root(void)
 {
 	const char* root = getenv("R5_ROOT");
@@ -62,7 +73,6 @@ mapped(char* buffer, size_t size, const char* format, const char* a,
 const char*
 r5_path(const char* path, char* buffer, size_t size)
 {
-	int i;
 	if (path == NULL)
 		return path;
 
@@ -83,21 +93,16 @@ r5_path(const char* path, char* buffer, size_t size)
 	}
 	if (r5_unix_path(path, buffer, size) != NULL)
 		return buffer;
-	for (i = 0; kPrefixes[i] != NULL; i++) {
-		size_t length = strlen(kPrefixes[i]);
-		if (strncmp(path, kPrefixes[i], length) == 0
-			&& (path[length] == '\0' || path[length] == '/')) {
-			return mapped(buffer, size, "%s%s", r5_root(), path + 5);
-		}
-	}
+	if (strncmp(path, "/boot/", 6) == 0 && r5_top_name(path + 6) > 0)
+		return mapped(buffer, size, "%s%s", r5_root(), path + 5);
 	return path;
 }
 
 
 static int sTrace = -1;
 
-static void
-trace(const char* format, ...)
+void
+r5_trace(const char* format, ...)
 {
 	va_list args;
 	if (sTrace < 0)
@@ -176,7 +181,7 @@ open(const char* path, int flags, ...)
 		close(fd);
 		fd = real(mapped, (flags & ~O_ACCMODE) | O_RDONLY, mode);
 	}
-	trace("open %s -> %d", mapped, fd);
+	r5_trace("open %s -> %d", mapped, fd);
 	if (fd >= 0 && mapped != path && strstr(mapped, "/dev/graphics/") != NULL)
 		sGraphicsFD = fd;
 	return fd;
@@ -199,7 +204,7 @@ ioctl(int fd, unsigned long op, ...)
 	length = va_arg(args, size_t);
 	va_end(args);
 
-	trace("ioctl %d %#lx", fd, op);
+	r5_trace("ioctl %d %#lx", fd, op);
 	if (fd >= 0 && fd == sGraphicsFD && op == R5_GET_ACCELERANT_SIGNATURE) {
 		strlcpy((char*)buffer, R5_ACCELERANT, length > 0 ? length : 64);
 		return 0;
@@ -226,32 +231,12 @@ ioctl(int fd, unsigned long op, ...)
 		char buffer[B_PATH_NAME_LENGTH];						\
 		if (real == NULL)										\
 			real = (ret (*)(const char*, type1))next(#name);	\
-		trace(#name " %s", path);								\
+		r5_trace(#name " %s", path);								\
 		return real(r5_path(path, buffer, sizeof(buffer)), a);	\
 	}
 
-/*!	BeOS R5's struct stat: 60 bytes. Renku's is larger, so R5 callers get
-	their own layout, converted from Renku's.
-*/
-typedef struct r5_stat {
-	int32		st_dev;
-	int64		st_ino;
-	uint32		st_mode;
-	uint32		st_nlink;
-	uint32		st_uid;
-	uint32		st_gid;
-	int64		st_size;
-	int32		st_rdev;
-	uint32		st_blksize;
-	int32		r5_atime;
-	int32		r5_mtime;
-	int32		r5_ctime;
-	int32		r5_crtime;
-} _PACKED r5_stat;
-
-
-static void
-to_r5_stat(const struct stat* st, r5_stat* r5)
+void
+r5_to_stat(const struct stat* st, r5_stat* r5)
 {
 	r5->st_dev = st->st_dev;
 	r5->st_ino = st->st_ino;
@@ -280,10 +265,10 @@ to_r5_stat(const struct stat* st, r5_stat* r5)
 		int result;												\
 		if (real == NULL)										\
 			real = (int (*)(const char*, struct stat*))next(#name);	\
-		trace(#name " %s", path);								\
+		r5_trace(#name " %s", path);								\
 		result = real(r5_path(path, buffer, sizeof(buffer)), &st);	\
 		if (result == 0)										\
-			to_r5_stat(&st, r5);								\
+			r5_to_stat(&st, r5);								\
 		return result;											\
 	}
 
@@ -479,7 +464,7 @@ load_add_on(const char* path)
 	if (real == NULL)
 		real = (image_id (*)(const char*))next("load_add_on");
 	image = real(r5_path(path, buffer, sizeof(buffer)));
-	trace("load_add_on %s -> %ld", path, (long)image);
+	r5_trace("load_add_on %s -> %ld", path, (long)image);
 	return image;
 }
 
@@ -517,7 +502,7 @@ load_image(int32 argc, const char** argv, const char** env)
 		thread = real(argc, args, (const char**)ttyEnv);
 		r5_tty_child_started(thread, childEnv, ttyEnv);
 	}
-	trace("load_image %s -> %ld", args[0], (long)thread);
+	r5_trace("load_image %s -> %ld", args[0], (long)thread);
 	return thread;
 }
 
@@ -617,7 +602,7 @@ find_directory(directory_which which, dev_t volume, bool createIt,
 		return real(which, volume, createIt, path, length);
 	}
 	directory = r5_directory(which);
-	trace("find_directory %d", (int)which);
+	r5_trace("find_directory %d", (int)which);
 	if (directory == NULL || path == NULL || length <= 0)
 		return B_BAD_VALUE;
 	if (snprintf(path, length, "%s%s", r5_root(), directory) >= length)
@@ -631,11 +616,3 @@ find_directory(directory_which which, dev_t volume, bool createIt,
 	return B_OK;
 }
 
-
-//	#pragma mark - R5 private calls Renku lacks
-
-
-#define STUB(name) \
-	long name(void) { fprintf(stderr, "r5shim: stub %s\n", #name); return B_ERROR; }
-
-#include "stubs.inc"

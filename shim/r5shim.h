@@ -8,8 +8,41 @@
 #include <stddef.h>
 #include <OS.h>
 
+#include <sys/stat.h>
+
+/*!	The R5 world's root: $R5_ROOT, or /boot/r5. */
+const char* r5_root(void);
+
+/*!	If s starts with one of R5's top directories (beos, home, apps, ...)
+	followed by '/' or the end, that name's length, else 0. The only list
+	of them in the shim. */
+size_t r5_top_name(const char* s);
+
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
 const char* r5_path(const char* path, char* buffer, size_t size);
+
+/*!	Logs to stderr when R5SHIM_TRACE is set. */
+void r5_trace(const char* format, ...);
+
+/*!	BeOS R5's struct stat: 60 bytes. Renku's is larger, so R5 callers get
+	their own layout, converted from Renku's. */
+typedef struct r5_stat {
+	int32		st_dev;
+	int64		st_ino;
+	uint32		st_mode;
+	uint32		st_nlink;
+	uint32		st_uid;
+	uint32		st_gid;
+	int64		st_size;
+	int32		st_rdev;
+	uint32		st_blksize;
+	int32		r5_atime;
+	int32		r5_mtime;
+	int32		r5_ctime;
+	int32		r5_crtime;
+} _PACKED r5_stat;
+
+void r5_to_stat(const struct stat* st, r5_stat* r5);
 
 /*!	Port and token to give the kernel for an R5 app's node monitor or live
 	query target (notify.c). With create 0, only existing mappings are used. */

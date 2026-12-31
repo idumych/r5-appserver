@@ -123,14 +123,6 @@ r5_convert_ioctl(int fd, unsigned long op, void* buffer,
 //	#pragma mark - programs started from the R5 world
 
 
-static const char*
-root(void)
-{
-	const char* r5Root = getenv("R5_ROOT");
-	return r5Root != NULL ? r5Root : "/boot/r5";
-}
-
-
 /*!	R5's file for "/bin/x" or "/etc/x" if R5 has one: in buffer, else NULL. */
 const char*
 r5_unix_path(const char* path, char* buffer, size_t size)
@@ -141,7 +133,7 @@ r5_unix_path(const char* path, char* buffer, size_t size)
 		return NULL;
 	if (path[5] == '\0')
 		return NULL;
-	if (snprintf(buffer, size, "%s/beos%s", root(), path) >= (int)size)
+	if (snprintf(buffer, size, "%s/beos%s", r5_root(), path) >= (int)size)
 		return NULL;
 	if (realAccess == NULL)
 		realAccess = (int (*)(const char*, int))dlsym(RTLD_NEXT, "access");
@@ -159,11 +151,11 @@ r5_unix_path(const char* path, char* buffer, size_t size)
 char**
 r5_exec_env(const char* path, char** env)
 {
-	size_t length = strlen(root()), count = 0, i, j;
+	size_t length = strlen(r5_root()), count = 0, i, j;
 	char** copy;
 
 	if (env == NULL || path == NULL
-		|| (strncmp(path, root(), length) == 0 && path[length] == '/'))
+		|| (strncmp(path, r5_root(), length) == 0 && path[length] == '/'))
 		return env;
 
 	while (env[count] != NULL)
@@ -203,7 +195,8 @@ execve(const char* path, char* const argv[], char* const env[])
 static void
 timezone_file(char* path, size_t size)
 {
-	snprintf(path, size, "%s/home/config/settings/r5shim_timezone", root());
+	snprintf(path, size, "%s/home/config/settings/r5shim_timezone",
+		r5_root());
 }
 
 
@@ -329,14 +322,14 @@ patch_app_server_xgetpid(void)
 static bool
 is_r5_code(addr_t address)
 {
-	size_t length = strlen(root());
+	size_t length = strlen(r5_root());
 	image_info info;
 	int32 cookie = 0;
 	while (get_next_image_info(0, &cookie, &info) == B_OK) {
 		if (address < (addr_t)info.text
 			|| address >= (addr_t)info.text + info.text_size)
 			continue;
-		return strncmp(info.name, root(), length) == 0
+		return strncmp(info.name, r5_root(), length) == 0
 			&& info.name[length] == '/'
 			&& strstr(info.name, "libr5shim") == NULL;
 	}
