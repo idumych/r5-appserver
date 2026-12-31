@@ -213,7 +213,7 @@ r5_flatten_kmessage(const uint8* kmessage, int32 size, int32 token,
 					break;
 				put(&out, element, elementSize);
 			} else {
-				static const uint8 kZeros[8];
+				static const uint8 kZeros[8] = { 0 };
 				size_t padded;
 				if (data + 4 > end)
 					break;
