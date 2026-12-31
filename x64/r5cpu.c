@@ -505,6 +505,7 @@ r5_team_crashed(void)
 void
 r5_crash(const char* why, void* opaque)
 {
+	ucontext_t* context = (ucontext_t*)opaque;
 	char text[4096];
 	int length = describe_context(text, sizeof(text), "crashed", why,
 		(ucontext_t*)opaque);
@@ -517,6 +518,25 @@ r5_crash(const char* why, void* opaque)
 	if (fd >= 0) {
 		write(fd, text, length);
 		close(fd);
+	}
+	/* R5RUN_DUMP=<register>,<offset>,<bytes>: memory at a register (debug) */
+	const char* dump = getenv("R5RUN_DUMP");
+	if (dump != NULL && context != NULL) {
+		struct vregs* r = &context->uc_mcontext;
+		char name[8] = "";
+		long offset = 0, bytes = 64;
+		sscanf(dump, "%3[a-z],%li,%li", name, &offset, &bytes);
+		unsigned long base = !strcmp(name, "edi") ? r->rdi
+			: !strcmp(name, "esi") ? r->rsi : !strcmp(name, "ebx") ? r->rbx
+			: !strcmp(name, "ebp") ? r->rbp : !strcmp(name, "esp") ? r->rsp
+			: r->rax;
+		uint32_t at = (uint32_t)(base + offset);
+		for (long i = 0; i < bytes && r5_check_range(at + i, 16, 0) == 0;
+				i += 16) {
+			uint32_t* w = (uint32_t*)r5_ptr(at + i);
+			fprintf(stderr, "  %08x: %08x %08x %08x %08x\n", at + (uint32_t)i,
+				w[0], w[1], w[2], w[3]);
+		}
 	}
 	r5_team_crashed();
 	_exit(128 + SIGSEGV);
