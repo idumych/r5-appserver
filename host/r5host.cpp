@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <InterfaceDefs.h>
 
@@ -33,7 +34,8 @@ public:
 	ScreenView(BRect frame, r5host_shared* shared)
 		: BView(frame, "screen", B_FOLLOW_ALL, B_WILL_DRAW),
 		fShared(shared),
-		fBitmap(NULL)
+		fBitmap(NULL),
+		fChanged(false)
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 	}
@@ -51,14 +53,36 @@ public:
 			delete fBitmap;
 			fBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
 		}
+		// Copy and redraw only the rows that changed: when R5 is idle,
+		// neither r5host nor Renku's app_server does any work.
 		const uint8* source = (const uint8*)fShared + fShared->offset;
 		uint8* target = (uint8*)fBitmap->Bits();
+		int32 first = -1, last = -1;
 		for (uint32 y = 0; y < height; y++) {
-			memcpy(target + y * fBitmap->BytesPerRow(),
-				source + y * fShared->bytes_per_row, width * 4);
+			const uint8* from = source + y * fShared->bytes_per_row;
+			uint8* to = target + y * fBitmap->BytesPerRow();
+			if (same && SameRow((const uint32*)from, (const uint32*)to, width))
+				continue;
+			memcpy(to, from, width * 4);
+			if (first < 0)
+				first = y;
+			last = y;
 		}
-		Invalidate();
+		fChanged = first >= 0;
+		if (fChanged)
+			Invalidate(BRect(0, first, width - 1, last));
 		return same;
+	}
+
+	//!	Faster than Renku's memcmp, which goes byte by byte.
+	static bool SameRow(const uint32* a, const uint32* b, uint32 count)
+	{
+		for (uint32 i = 0; i < count; i += 4) {
+			if (((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2])
+					| (a[i + 3] ^ b[i + 3])) != 0)
+				return false;
+		}
+		return true;
 	}
 
 	virtual void Draw(BRect updateRect)
@@ -67,10 +91,12 @@ public:
 	}
 
 	const r5host_shared* Shared() const { return fShared; }
+	bool Changed() const { return fChanged; }
 
 private:
 	r5host_shared*	fShared;
 	BBitmap*		fBitmap;
+	bool			fChanged;
 };
 
 
@@ -142,7 +168,9 @@ public:
 	HostWindow(r5host_shared* shared)
 		: BWindow(BRect(0, 0, shared->width - 1, shared->height - 1), "BeOS R5",
 			B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
-				| B_QUIT_ON_WINDOW_CLOSE)
+				| B_QUIT_ON_WINDOW_CLOSE),
+		fIdle(0),
+		fTick(0)
 	{
 		fView = new ScreenView(Bounds(), shared);
 		AddChild(fView);
@@ -151,7 +179,16 @@ public:
 		static const uint8 kBlank[68] = { 16, 1, 0, 0 };
 		BCursor blank(kBlank);
 		fView->SetViewCursor(&blank);
+		Place();
+	}
+
+	//!	Centres the window, keeping its tab and left border on screen.
+	void Place()
+	{
 		CenterOnScreen();
+		BRect frame = Frame();
+		MoveTo(frame.left < 5 ? 5 : frame.left,
+			frame.top < 28 ? 28 : frame.top);
 	}
 
 	virtual void DispatchMessage(BMessage* message, BHandler* handler)
@@ -160,11 +197,13 @@ public:
 			case B_MOUSE_DOWN:
 				fView->SetMouseEventMask(B_POINTER_EVENTS,
 					B_NO_POINTER_HISTORY);
+				fIdle = 0;
 				forward_event(message, fView);
 				return;
 			case B_MOUSE_MOVED:
 			case B_MOUSE_UP:
 			case B_MOUSE_WHEEL_CHANGED:
+				fIdle = 0;
 				forward_event(message, fView);
 				return;
 			case B_KEY_DOWN:
@@ -172,6 +211,7 @@ public:
 			case B_UNMAPPED_KEY_DOWN:
 			case B_UNMAPPED_KEY_UP:
 			case B_MODIFIERS_CHANGED:
+				fIdle = 0;
 				forward_event(message, fView);
 				return;
 		}
@@ -187,9 +227,16 @@ public:
 	virtual void MessageReceived(BMessage* message)
 	{
 		if (message->what == kRefresh) {
-			if (!fView->Refresh()) {
+			// After a second without changes or input, look 8 times a
+			// second instead of 30.
+			if (fIdle > 30 && (++fTick & 3) != 0)
+				return;
+			bool sameMode = fView->Refresh();
+			fIdle = fView->Changed() ? 0 : fIdle + 1;
+			if (!sameMode) {
 				const r5host_shared* shared = fView->Shared();
 				ResizeTo(shared->width - 1, shared->height - 1);
+				Place();
 			}
 		} else
 			BWindow::MessageReceived(message);
@@ -197,6 +244,8 @@ public:
 
 private:
 	ScreenView*	fView;
+	int32		fIdle;
+	uint32		fTick;
 };
 
 
@@ -229,6 +278,46 @@ default_mode(uint32* width, uint32* height)
 }
 
 
+/*!	Seeds R5's app_server settings with this mode if there are none, so
+	that the first boot doesn't come up at R5's default 640x480. The format
+	is the one R5's app_server writes (ReadSettings/WriteSettings); the
+	timing matches r5host.accelerant's make_mode().
+*/
+static void
+seed_app_server_settings(uint32 width, uint32 height)
+{
+	const char* root = getenv("R5_ROOT");
+	char path[B_PATH_NAME_LENGTH];
+	snprintf(path, sizeof(path), "%s/home/config/settings/app_server_settings",
+		root != NULL ? root : "/boot/r5");
+	if (access(path, F_OK) == 0)
+		return;
+	FILE* file = fopen(path, "w");
+	if (file == NULL)
+		return;
+	fprintf(file, "Device /dev/graphics/r5host\nWorkspaces 9 {\n");
+	for (int i = 0; i < 32; i++) {
+		fprintf(file, "\tWorkspace %d {\n"
+			"\t\ttiming %lu  %lu %lu %lu %lu  %lu %lu %lu %lu  0x00000000\n"
+			"\t\tcolorspace 0x00000008\n"
+			"\t\tvirtual %lu %lu\n"
+			"\t\tflags 0x00000008\n"
+			"\t\tcolor 336698\n"
+			"\t}\n", i,
+			(unsigned long)(width * height * 60 / 1000),
+			(unsigned long)width, (unsigned long)width + 8,
+			(unsigned long)width + 16, (unsigned long)width + 24,
+			(unsigned long)height, (unsigned long)height + 1,
+			(unsigned long)height + 2, (unsigned long)height + 3,
+			(unsigned long)width, (unsigned long)height);
+	}
+	fprintf(file, "}\nInterface {\n\tScrollbars {\n\t\tproportional 1\n"
+		"\t\tarrows 2\n\t\tknobtype 1\n\t\tknobsize 15\n\t}\n"
+		"\tOptions {\n\t\tffm 0\n\t\tdecor 0\n\t}\n}\n");
+	fclose(file);
+}
+
+
 /*!	Closing the window ends the R5 world: every team started from R5_ROOT. */
 static void
 stop_r5_world()
@@ -253,6 +342,7 @@ main()
 	uint32 width, height;
 	BApplication app("application/x-vnd.idumych-r5host");
 	default_mode(&width, &height);
+	seed_app_server_settings(width, height);
 
 	uint32 bytesPerRow = kMaxWidth * 4;
 	uint32 offset = B_PAGE_SIZE;
