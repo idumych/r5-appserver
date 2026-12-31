@@ -367,12 +367,43 @@ lookup_in(image* img, const char* name, uint32_t hash)
 
 /*!	R5's order: the image itself (DT_SYMBOLIC), then every image in load
 	order (the app, its libraries, add-ons), skipping self for COPY. */
+/*!	Whether the executable has an R_386_COPY relocation for name: then
+	every reference anywhere (libroot's own GOT for environ, libbe's for
+	be_app...) must use the executable's copy, not the library's
+	original, whatever DT_SYMBOLIC says. */
+static int
+copied_by_app(const char* name, uint32_t* address)
+{
+	image* app = sImageCount > 0 ? sImages[0] : NULL;
+	if (app == NULL || app->type != R5_B_APP_IMAGE || app->rel == NULL)
+		return 0;
+	for (uint32_t n = 0; n < app->rel_size / sizeof(Elf32_Rel); n++) {
+		Elf32_Rel* rel = &app->rel[n];
+		if (ELF32_R_TYPE(rel->r_info) != R_386_COPY)
+			continue;
+		Elf32_Sym* sym = &app->symbols[ELF32_R_SYM(rel->r_info)];
+		if (strcmp(app->strings + sym->st_name, name) == 0) {
+			*address = app->base + sym->st_value;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+
 static uint32_t
 resolve(image* img, const char* name, int skipSelf, int* found,
 	image** where)
 {
 	uint32_t hash = elf_hash(name);
 	Elf32_Sym* sym;
+	uint32_t copy;
+	if (!skipSelf && copied_by_app(name, &copy)) {
+		*found = 1;
+		if (where)
+			*where = sImages[0];
+		return copy;
+	}
 	if (!skipSelf && (sym = lookup_in(img, name, hash)) != NULL) {
 		*found = 1;
 		if (where)
