@@ -3,9 +3,9 @@
 OUT = build
 all: $(OUT)/libr5shim.so $(OUT)/r5host.accelerant $(OUT)/r5host
 
-$(OUT)/libr5shim.so: shim/r5shim.c shim/stubs.inc
+$(OUT)/libr5shim.so: shim/r5shim.c shim/vfs.c shim/r5shim.h shim/stubs.inc
 	@mkdir -p $(OUT)
-	gcc -O2 -Wall -shared -fPIC -o $@ shim/r5shim.c
+	gcc -O2 -Wall -shared -fPIC -o $@ shim/r5shim.c shim/vfs.c
 
 $(OUT)/r5host.accelerant: accelerant/r5host.c accelerant/r5host_shared.h
 	@mkdir -p $(OUT)
