@@ -195,11 +195,24 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   Attributes menu work, including type-specific columns (Person > Company shows META:company;
   work/attr-columns.png). A right-button drag does nothing in a list view.
 - Tracker's automount of the R5 CD is refused by the shim's mount() guard (a mount would be
-  system-wide); Renku can mount the CD itself.
+  system-wide). When Renku mounts the CD (`mount -ro /dev/disk/scsi/2/1/0/raw "/BeOS 5 Pro Edition"`),
+  it shows up on the R5 desktop at once, and also at the next R5 start. It opens, and it is read-only
+  ("could not create a new folder").
+- Paths: R5 libbe's BEntry::GetPath() ends with BPath::SetTo() at libbe 0x14c2c6. kernel.c redirects
+  that call and maps R5_ROOT/{beos,home,apps,...} back to /boot/..., so Get Info and the Path columns
+  show /boot/home/...; clicking the path opens the folder. getcwd() (R5 shell's pwd) still shows
+  /boot/r5/home.
+- Right-button drag works: on release R5 Tracker offers Create Link / Relative Link / Move / Copy Here
+  (work/right-drag-menu.png). It has to start moving soon after the press. Test scripts that held
+  the button about 0.4 s first got nothing.
 - Hangs: the app_server sometimes deadlocks after an app quits or a window thread ends (all window
   lock users wait in ReadLock, one thread in WriteLock). The cause is app_server's xgetpid() cache
   (stack page -> thread id); Renku reuses a dead thread's stack at once. The apps agent patched it
-  (apps.c), but that did not end the deadlock: see "Bundled apps and preferences".
+  (apps.c), but that did not end the deadlock: see "Bundled apps and preferences". One capture
+  (tools: scratchpad r5peek, lock words + frame args): the write owner w:livetest (recursion 2) called
+  ReadLock via grLock -> LockPort with thread id = the app_server main thread, taken from its
+  RenderContext's owner field (+0x16c, used when >= 0). So the recursion check failed and it waited on
+  itself, with w:Desktop queued as writer.
 - Once, Tracker crashed in _CEventPort_::GenerateMessage (libbe 0x138546, reading just below the
   client's event area) during a modifier-key drag, and the app_server then crashed freeing that
   window's SEventPort (0x39568), which ended the world. Not reproduced since; it may be the same lock
