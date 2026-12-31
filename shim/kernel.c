@@ -33,6 +33,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 
 extern char** environ;
@@ -459,4 +460,139 @@ _get_next_team_info(int32* cookie, team_info* info, size_t size)
 			break;
 	}
 	return status;
+}
+
+
+/*	#pragma mark - crashes */
+
+
+/*!	Writes "image + offset" for address, or the bare address. */
+static void
+print_address(FILE* out, addr_t address)
+{
+	image_info image;
+	int32 cookie = 0;
+
+	while (get_next_image_info(0, &cookie, &image) == B_OK) {
+		addr_t text = (addr_t)image.text;
+		if (address >= text && address < text + image.text_size) {
+			const char* name = strrchr(image.name, '/');
+			fprintf(out, "  %#010lx  %s + %#lx\n", (unsigned long)address,
+				name != NULL ? name + 1 : image.name,
+				(unsigned long)(address - text));
+			return;
+		}
+	}
+	fprintf(out, "  %#010lx\n", (unsigned long)address);
+}
+
+
+static bool
+readable(addr_t address)
+{
+	area_info info;
+	area_id area = area_for((void*)address);
+	return area >= 0 && get_area_info(area, &info) == B_OK
+		&& (info.protection & B_READ_AREA) != 0
+		&& address + 8 <= (addr_t)info.address + info.size;
+}
+
+
+static void
+write_report(FILE* out, const char* program, int signal, void* faultAddress,
+	const ucontext_t* context)
+{
+	thread_info thread;
+	addr_t frame = context->uc_mcontext.ebp;
+	int depth;
+
+	get_thread_info(find_thread(NULL), &thread);
+	fprintf(out, "%s (team %ld), thread %ld \"%s\": signal %d (%s) at %p\n",
+		program, (long)getpid(), (long)thread.thread, thread.name, signal,
+		strsignal(signal), faultAddress);
+	fprintf(out, "eip %#lx esp %#lx ebp %#lx eax %#lx ebx %#lx ecx %#lx "
+		"edx %#lx esi %#lx edi %#lx\nstack:\n",
+		context->uc_mcontext.eip, context->uc_mcontext.esp, frame,
+		context->uc_mcontext.eax, context->uc_mcontext.ebx,
+		context->uc_mcontext.ecx, context->uc_mcontext.edx,
+		context->uc_mcontext.esi, context->uc_mcontext.edi);
+	print_address(out, context->uc_mcontext.eip);
+	for (depth = 0; depth < 64 && frame != 0 && readable(frame); depth++) {
+		addr_t next = ((addr_t*)frame)[0];
+		addr_t returnAddress = ((addr_t*)frame)[1];
+		if (returnAddress == 0)
+			break;
+		print_address(out, returnAddress);
+		if (next <= frame)
+			break;
+		frame = next;
+	}
+}
+
+
+/*!	A crash in an R5 program: no Renku Debugger alert (the debug_server is
+	only called for signals without a handler). The report goes to
+	/tmp/r5/crash-<program>-<team>.log and the program's log, then the team
+	goes away. Without the app_server or the registrar the R5 world cannot
+	go on, so their crash ends the world.
+*/
+static void
+crash_handler(int signal, siginfo_t* info, void* _context)
+{
+	static int32 sCrashing = 0;
+	char path[B_PATH_NAME_LENGTH];
+	const char* program;
+	team_info team;
+	FILE* out;
+
+	if (atomic_add(&sCrashing, 1) > 0) {
+		/* another thread crashed while reporting */
+		for (;;)
+			snooze(1000000);
+	}
+
+	get_team_info(B_CURRENT_TEAM, &team);
+	program = strrchr(team.args, '/');
+	program = program != NULL ? program + 1 : team.args;
+	{
+		char* space = strchr(program, ' ');
+		if (space != NULL)
+			*space = '\0';
+	}
+
+	mkdir("/tmp/r5", 0755);
+	snprintf(path, sizeof(path), "/tmp/r5/crash-%s-%ld.log", program,
+		(long)getpid());
+	out = fopen(path, "w");
+	if (out != NULL) {
+		write_report(out, program, signal, info->si_addr, _context);
+		fclose(out);
+	}
+	fprintf(stderr, "r5shim: crashed, report in %s\n", path);
+	write_report(stderr, program, signal, info->si_addr, _context);
+
+	if (strcmp(program, "app_server") == 0
+		|| strcmp(program, "registrar") == 0) {
+		fprintf(stderr, "r5shim: the R5 world cannot go on without %s\n",
+			program);
+		_kshutdown_(false);
+	}
+	real_kill_team(getpid());
+}
+
+
+__attribute__((constructor)) static void
+install_crash_handlers(void)
+{
+	static const int kSignals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
+	struct sigaction action;
+	int i;
+
+	if (getenv("R5SHIM_DEBUGGER") != NULL)
+		return;		/* leave crashes to Renku's Debugger */
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = crash_handler;
+	action.sa_flags = SA_SIGINFO;
+	for (i = 0; i < 4; i++)
+		sigaction(kSignals[i], &action, NULL);
 }
