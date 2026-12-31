@@ -4,3 +4,4 @@ analysis/renku/
 r5root/
 work/
 build/
+*.hpkg

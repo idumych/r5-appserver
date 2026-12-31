@@ -18,11 +18,12 @@ into `/boot/r5` and patches your copy there.
 
 ## Install
 
-On 32-bit Renku:
+On 32-bit Renku, install the r5world package (or build it with
+`sh build.sh && sh packaging/build-hpkg.sh`), then once:
 
-    sh build.sh
-    build/r5setup ~/BeOS_Tools.cue
-    sh run-r5.sh
+    r5setup ~/BeOS_Tools.cue
+
+and start "BeOS R5" from the Deskbar's Applications menu.
 
 Details and options: [docs/INSTALL.md](docs/INSTALL.md).
 

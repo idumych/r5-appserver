@@ -21,6 +21,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __HAIKU__
+#include <FindDirectory.h>
+#include <image.h>
+#endif
 
 /* The app_server area window patch: tools/app_server-window.patch.
    Moves 0x90000000-0xE0000000 to 0x40000000-0x60000000. */
@@ -734,9 +738,17 @@ main(int argc, char** argv)
 	if (getenv("R5_ROOT") != NULL && getenv("R5_ROOT")[0] != '\0')
 		snprintf(gRoot, sizeof(gRoot), "%s", getenv("R5_ROOT"));
 	{
-		const char* slash = strrchr(argv[0], '/');
+		/* Our own directory, also when started through a symlink in PATH. */
+		char self[1024];
+		const char* slash;
+		snprintf(self, sizeof(self), "%s", argv[0]);
+#ifdef __HAIKU__
+		find_path(B_APP_IMAGE_SYMBOL, B_FIND_PATH_IMAGE_PATH, NULL, self,
+			sizeof(self));
+#endif
+		slash = strrchr(self, '/');
 		if (slash != NULL)
-			snprintf(gBuild, sizeof(gBuild), "%.*s", (int)(slash - argv[0]), argv[0]);
+			snprintf(gBuild, sizeof(gBuild), "%.*s", (int)(slash - self), self);
 		else
 			snprintf(gBuild, sizeof(gBuild), "build");
 	}
@@ -790,6 +802,7 @@ main(int argc, char** argv)
 	install_input();
 	snprintf(path, sizeof(path), "%s/home/config/fonts", gRoot);
 	make_dirs(path);
-	printf("done: R5 is in %s; start it with run-r5.sh\n", gRoot);
+	printf("done: R5 is in %s; start \"BeOS R5\" from the Deskbar\n"
+		"(Applications), or run run-r5.sh\n", gRoot);
 	return 0;
 }

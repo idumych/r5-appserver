@@ -7,18 +7,27 @@ no Be files; `r5setup` builds the R5 world from your copy.
 Runs on 32-bit Renku (x86_gcc2h). About 450 MB free space during setup
 (the R5 tree is about 135 MB).
 
-## 1. Build
+## 1. Install the package, or build
 
-    sh build.sh
+With the package:
+
+    pkgman install r5world-0.1.0-1-x86_gcc2.hpkg
+
+This puts R5 World in `/boot/system/apps/R5World`, `r5setup` in the
+PATH, and "BeOS R5" in the Deskbar's Applications menu. Starting
+"BeOS R5" before step 2 tells you what to run.
+
+From source instead: `sh build.sh` (then use `build/r5setup` below), and
+`sh packaging/build-hpkg.sh` to make the package.
 
 ## 2. Set up
 
 Give `r5setup` one of:
 
-- a CD image: `build/r5setup ~/BeOS_Tools.cue` (or the `.bin`, a `.iso`,
+- a CD image: `r5setup ~/BeOS_Tools.cue` (or the `.bin`, a `.iso`,
   or a raw BFS image),
 - a disk device holding the BeOS volume, e.g. `/dev/disk/scsi/2/1/0/raw`,
-- a BeOS 5 volume that is already mounted: `build/r5setup /BeOS\ 5\ Pro\ Edition`.
+- a BeOS 5 volume that is already mounted: `r5setup /BeOS\ 5\ Pro\ Edition`.
 
 It finds the x86 BFS volume, mounts it read-only, copies `beos`, `home`,
 `apps`, `preferences`, `var` and `demos` with their attributes to
@@ -47,12 +56,19 @@ the copy, e.g. to install a newly built shim.
 
 ## 3. Run
 
-    sh run-r5.sh      # the R5 desktop opens in a Renku window
-    sh stop-r5.sh
+Start "BeOS R5" from the Deskbar (Applications). From a Terminal:
+
+    sh /boot/system/apps/R5World/run-r5.sh    # or sh run-r5.sh in the source tree
+    sh /boot/system/apps/R5World/stop-r5.sh
+
+Starting "BeOS R5" while the R5 world runs brings its window to the front.
+After updating the package, "BeOS R5" refreshes the shim and add-ons in
+`/boot/r5` by itself.
 
 The desktop (Tracker icons, Deskbar) is up about 6 seconds after
 `run-r5.sh` starts, the first time and after.
 
-Keyboard and mouse need `build/r5host_input`; if build.sh did not make
-it, r5setup warns and R5 runs without input. After building it, run
-`build/r5setup` again (no source needed).
+Keyboard and mouse need `r5host_input` (in the package). From source,
+build.sh can only link it once `/boot/r5` exists, so on a new system run
+build.sh, r5setup, then build.sh and r5setup (no source) once more.
+Without it r5setup warns and R5 runs without input.
