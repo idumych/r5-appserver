@@ -12,11 +12,13 @@
  * may not match R5's class layout, so all state lives in statics.
  */
 
+#include <Clipboard.h>
 #include <InputServerDevice.h>
 #include <InterfaceDefs.h>
 #include <Message.h>
 #include <OS.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "../accelerant/r5host_shared.h"
@@ -25,6 +27,7 @@
 static input_device_ref sMouseRef = { "r5host pointer", B_POINTING_DEVICE, NULL };
 static input_device_ref sKeyboardRef = { "r5host keyboard", B_KEYBOARD_DEVICE, NULL };
 static thread_id sThread = -1;
+static thread_id sClipThread = -1;
 static volatile bool sRunning;
 static int32 sStarted;
 
@@ -80,6 +83,98 @@ reader_thread(void*)
 }
 
 
+/*!	Reads R5's clipboard text, or returns NULL. Free the result. */
+static char*
+r5_clipboard_text(ssize_t* _length)
+{
+	char* text = NULL;
+	if (be_clipboard == NULL || !be_clipboard->Lock())
+		return NULL;
+	const void* data;
+	ssize_t length;
+	BMessage* clip = be_clipboard->Data();
+	if (clip != NULL && clip->FindData("text/plain", B_MIME_TYPE, &data,
+			&length) == B_OK && length > 0 && length <= R5HOST_CLIP_MAX) {
+		text = (char*)malloc(length);
+		if (text != NULL) {
+			memcpy(text, data, length);
+			*_length = length;
+		}
+	}
+	be_clipboard->Unlock();
+	return text;
+}
+
+
+/*!	Bridges R5's clipboard with Renku's: text copied in R5 goes to r5host,
+	text r5host sends goes into R5's clipboard. R5's clipboard lives in R5's
+	registrar; the input_server is an R5 BApplication, so be_clipboard works
+	here. It is polled: no message loop of our own.
+*/
+static int32
+clipboard_thread(void*)
+{
+	char* buffer = (char*)malloc(R5HOST_CLIP_MAX);
+	uint32 lastCount = 0;
+	bool first = true;
+	char* lastFromRenku = NULL;
+	ssize_t lastFromRenkuLength = 0;
+	if (buffer == NULL)
+		return B_NO_MEMORY;
+
+	while (sRunning) {
+		snooze(300000);
+		if (be_clipboard == NULL)
+			continue;
+
+		// Renku -> R5
+		port_id toR5 = find_port(R5HOST_CLIP_TO_R5_PORT);
+		int32 code;
+		ssize_t length;
+		while (toR5 >= 0 && (length = read_port_etc(toR5, &code, buffer,
+				R5HOST_CLIP_MAX, B_RELATIVE_TIMEOUT, 0)) >= 0) {
+			if (code != R5HOST_CLIP_CODE || !be_clipboard->Lock())
+				continue;
+			be_clipboard->Clear();
+			BMessage* clip = be_clipboard->Data();
+			if (clip != NULL)
+				clip->AddData("text/plain", B_MIME_TYPE, buffer, length);
+			be_clipboard->Commit();
+			be_clipboard->Unlock();
+			free(lastFromRenku);
+			lastFromRenku = (char*)malloc(length > 0 ? length : 1);
+			if (lastFromRenku != NULL)
+				memcpy(lastFromRenku, buffer, length);
+			lastFromRenkuLength = length;
+		}
+
+		// R5 -> Renku, when R5's clipboard changed and not by us
+		uint32 count = be_clipboard->SystemCount();
+		if (count == lastCount)
+			continue;
+		lastCount = count;
+		if (first) {
+			first = false;
+			continue;
+		}
+		char* text = r5_clipboard_text(&length);
+		if (text == NULL)
+			continue;
+		bool echo = lastFromRenku != NULL && length == lastFromRenkuLength
+			&& memcmp(text, lastFromRenku, length) == 0;
+		port_id toRenku = find_port(R5HOST_CLIP_TO_RENKU_PORT);
+		if (!echo && toRenku >= 0) {
+			write_port_etc(toRenku, R5HOST_CLIP_CODE, text, length,
+				B_RELATIVE_TIMEOUT, 100000);
+		}
+		free(text);
+	}
+	free(lastFromRenku);
+	free(buffer);
+	return B_OK;
+}
+
+
 status_t
 R5HostInput::Start(const char* device, void* cookie)
 {
@@ -87,6 +182,9 @@ R5HostInput::Start(const char* device, void* cookie)
 		sRunning = true;
 		sThread = spawn_thread(reader_thread, "r5host input", B_FIRST_REAL_TIME_PRIORITY + 4, NULL);
 		resume_thread(sThread);
+		sClipThread = spawn_thread(clipboard_thread, "r5host clipboard",
+			B_LOW_PRIORITY, NULL);
+		resume_thread(sClipThread);
 	}
 	return B_OK;
 }
@@ -99,6 +197,7 @@ R5HostInput::Stop(const char* device, void* cookie)
 		sRunning = false;
 		status_t result;
 		wait_for_thread(sThread, &result);
+		wait_for_thread(sClipThread, &result);
 	}
 	return B_OK;
 }

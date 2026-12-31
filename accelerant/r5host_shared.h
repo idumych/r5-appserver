@@ -42,4 +42,11 @@ typedef struct r5host_event {
 	int32	old_modifiers;	/* be:old_modifiers */
 } r5host_event;
 
+/* Clipboard text (text/plain), both ways: r5host bridges Renku's clipboard,
+   the r5host_input add-on R5's. Ports are created by r5host. */
+#define R5HOST_CLIP_TO_R5_PORT		"r5host clipboard to r5"
+#define R5HOST_CLIP_TO_RENKU_PORT	"r5host clipboard to renku"
+#define R5HOST_CLIP_CODE			'r5cb'
+#define R5HOST_CLIP_MAX				65536
+
 #endif	/* R5HOST_SHARED_H */

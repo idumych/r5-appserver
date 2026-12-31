@@ -8,7 +8,9 @@
 
 #include <Application.h>
 #include <Bitmap.h>
+#include <Clipboard.h>
 #include <Cursor.h>
+#include <String.h>
 #include <MessageRunner.h>
 #include <Screen.h>
 #include <View.h>
@@ -27,6 +29,9 @@
 // The frame buffer has room for the largest mode r5host.accelerant offers.
 static const uint32 kMaxWidth = 1280, kMaxHeight = 1024;
 static const uint32 kRefresh = 'rfsh';
+static const uint32 kFromR5 = 'r5cl';
+
+static port_id sClipToR5 = -1, sClipToRenku = -1;
 
 
 class ScreenView : public BView {
@@ -226,6 +231,14 @@ public:
 
 	virtual void MessageReceived(BMessage* message)
 	{
+		if (message->what == B_CLIPBOARD_CHANGED) {
+			ClipboardToR5();
+			return;
+		}
+		if (message->what == kFromR5) {
+			ClipboardFromR5(message);
+			return;
+		}
 		if (message->what == kRefresh) {
 			// After a second without changes or input, look 8 times a
 			// second instead of 30.
@@ -242,7 +255,44 @@ public:
 			BWindow::MessageReceived(message);
 	}
 
+	//!	Renku's clipboard changed: send its text to R5, unless it came from R5.
+	void ClipboardToR5()
+	{
+		const void* data;
+		ssize_t length;
+		BString text;
+		if (!be_clipboard->Lock())
+			return;
+		BMessage* clip = be_clipboard->Data();
+		bool found = clip != NULL && clip->FindData("text/plain", B_MIME_TYPE,
+			&data, &length) == B_OK && length <= R5HOST_CLIP_MAX;
+		if (found)
+			text.SetTo((const char*)data, length);
+		be_clipboard->Unlock();
+		if (!found || text == fLastFromR5)
+			return;
+		write_port_etc(sClipToR5, R5HOST_CLIP_CODE, text.String(),
+			text.Length(), B_RELATIVE_TIMEOUT, 100000);
+	}
+
+	//!	Text copied in R5: put it into Renku's clipboard.
+	void ClipboardFromR5(BMessage* message)
+	{
+		const void* data;
+		ssize_t length;
+		if (message->FindData("text", B_RAW_TYPE, &data, &length) != B_OK)
+			return;
+		fLastFromR5.SetTo((const char*)data, length);
+		if (!be_clipboard->Lock())
+			return;
+		be_clipboard->Clear();
+		be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, data, length);
+		be_clipboard->Commit();
+		be_clipboard->Unlock();
+	}
+
 private:
+	BString		fLastFromR5;
 	ScreenView*	fView;
 	int32		fIdle;
 	uint32		fTick;
@@ -275,6 +325,33 @@ default_mode(uint32* width, uint32* height)
 			&& *height + 32 <= screen.Height() + 1)
 			return;
 	}
+}
+
+
+/*!	Reads text the r5host_input add-on sends from R5's clipboard. */
+static int32
+clipboard_reader(void* data)
+{
+	BMessenger target(*(BMessenger*)data);
+	char* buffer = (char*)malloc(R5HOST_CLIP_MAX);
+	if (buffer == NULL)
+		return B_NO_MEMORY;
+	while (true) {
+		int32 code;
+		ssize_t length = read_port(sClipToRenku, &code, buffer,
+			R5HOST_CLIP_MAX);
+		if (length == B_INTERRUPTED)
+			continue;
+		if (length < 0)
+			break;
+		if (code != R5HOST_CLIP_CODE)
+			continue;
+		BMessage message(kFromR5);
+		message.AddData("text", B_RAW_TYPE, buffer, length);
+		target.SendMessage(&message);
+	}
+	free(buffer);
+	return B_OK;
 }
 
 
@@ -366,10 +443,21 @@ main()
 
 	HostWindow* window = new HostWindow(shared);
 	window->Show();
+
+	sClipToR5 = create_port(8, R5HOST_CLIP_TO_R5_PORT);
+	sClipToRenku = create_port(8, R5HOST_CLIP_TO_RENKU_PORT);
+	static BMessenger windowMessenger(window);
+	be_clipboard->StartWatching(windowMessenger);
+	resume_thread(spawn_thread(clipboard_reader, "clipboard from R5",
+		B_NORMAL_PRIORITY, &windowMessenger));
+	window->PostMessage(B_CLIPBOARD_CHANGED);
+		// R5 starts with what Renku's clipboard holds
 	BMessage refresh(kRefresh);
 	BMessenger target(window);
 	BMessageRunner runner(target, &refresh, 33333);
 	app.Run();
+	delete_port(sClipToRenku);
+	delete_port(sClipToR5);
 	stop_r5_world();
 	delete_area(area);
 	return 0;

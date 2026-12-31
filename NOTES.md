@@ -101,6 +101,22 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   that mode makes the app_server retry once and then crash, so it is accepted. Screen preferences pick another, which
   the app_server saves for the next boot. Closing the window kills every team whose args start with
   R5_ROOT/.
+- First boot: R5's app_server keeps its screen in R5_ROOT/home/config/settings/app_server_settings, a text
+  file (Device line; "Workspaces 9 {" with 32 "Workspace N {" blocks of timing = pixel_clock, 4 horizontal,
+  4 vertical values and sync flags, colorspace, virtual W H, flags, color; an Interface block). r5host
+  writes one with its mode when there is none.
+- Redraw: r5host compares rows (word loop: Renku's memcmp goes byte by byte) and copies/invalidates only
+  changed ones, and polls at 8 Hz after a second without changes or input. Idle at 1024x768: r5host
+  0.8%, Renku's app_server 0.1% of one CPU (full copies at 640x480 cost 1.8% + 3.8%). Dragging an R5
+  window: 3.5% + 1.9%. R5's app_server: 0.1% idle, 1.1% dragging.
+- Mouse wheel scrolls R5 Tracker windows. Ctrl+C reaches R5 Terminal as a key, but doesn't interrupt:
+  R5's stty -a shows isig/icanon/echo set, yet `cat` gets no echo, so R5's termios doesn't reach Renku's
+  tty (shim side).
+- Clipboard: text/plain both ways. r5host watches Renku's be_clipboard and sends text to the port
+  "r5host clipboard to r5"; the r5host_input add-on (inside R5's input_server, an R5 BApplication, so
+  be_clipboard is R5's) polls that port and R5's SystemCount() every 300 ms and sends R5 changes to
+  "r5host clipboard to renku". Each side drops the echo of what it just received. Tested with Renku's
+  `clipboard -c/-p` and R5 Terminal Alt+V / Alt+C.
 
 ## Kernel calls, boot, shutdown, crashes (shim/kernel.c, run-r5.sh, tests/smoke.sh)
 - R5 private non-VFS calls, signatures from call sites: `_kmap_pages_(addr, size)` (app_server
