@@ -268,6 +268,55 @@ __asm__(".globl stat\n.set stat, r5shim_stat\n"
 	".globl lstat\n.set lstat, r5shim_lstat\n");
 MAPPED1(int, access, int)
 MAPPED1(int, mkdir, mode_t)
+MAPPED1(int, mkfifo, mode_t)
+
+
+/*	More path calls R5 programs import. Unmapped, they reached Renku's
+	files: rmdir("/boot/home/x") removed Renku's /boot/home/x. */
+
+#define MAPPED0(ret, name)										\
+	ret name(const char* path)									\
+	{															\
+		static ret (*real)(const char*);						\
+		char buffer[B_PATH_NAME_LENGTH];						\
+		if (real == NULL)										\
+			real = (ret (*)(const char*))next(#name);			\
+		return real(r5_path(path, buffer, sizeof(buffer)));		\
+	}
+
+MAPPED0(int, rmdir)
+MAPPED0(int, remove)
+MAPPED0(dev_t, dev_for_path)
+
+
+int
+creat(const char* path, mode_t mode)
+{
+	return open(path, O_CREAT | O_TRUNC | O_WRONLY, mode);
+}
+
+
+int
+mknod(const char* path, mode_t mode, dev_t device)
+{
+	static int (*real)(const char*, mode_t, dev_t);
+	char buffer[B_PATH_NAME_LENGTH];
+	if (real == NULL)
+		real = (int (*)(const char*, mode_t, dev_t))next("mknod");
+	return real(r5_path(path, buffer, sizeof(buffer)), mode, device);
+}
+
+
+int
+link(const char* from, const char* to)
+{
+	static int (*real)(const char*, const char*);
+	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
+	if (real == NULL)
+		real = (int (*)(const char*, const char*))next("link");
+	return real(r5_path(from, buffer1, sizeof(buffer1)),
+		r5_path(to, buffer2, sizeof(buffer2)));
+}
 
 
 DIR*
@@ -296,6 +345,22 @@ fopen(const char* path, const char* mode)
 		fclose(file);
 		file = real(path, "r");
 	}
+	return file;
+}
+
+
+FILE*
+freopen(const char* path, const char* mode, FILE* stream)
+{
+	static FILE* (*real)(const char*, const char*, FILE*);
+	char buffer[B_PATH_NAME_LENGTH];
+	FILE* file;
+	if (real == NULL)
+		real = (FILE* (*)(const char*, const char*, FILE*))next("freopen");
+	path = r5_path(path, buffer, sizeof(buffer));
+	file = real(path, mode, stream);
+	if (file != NULL && path != NULL && r5_is_written_disk(fileno(file)))
+		file = real(path, "r", file);
 	return file;
 }
 
