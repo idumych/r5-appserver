@@ -7,7 +7,10 @@
  * a disk device, or an already mounted BeOS 5 volume. Then patches R5's
  * app_server, retags R5's ELF files and installs our shim, accelerant and
  * input add-on. Safe to run again; with no SOURCE it only redoes the steps
- * after the copy. Written for Renku 32-bit (gcc 2.95, no python, no make).
+ * after the copy. Written for Renku 32-bit (gcc 2.95, no python, no make)
+ * and 64-bit Renku (x86_64, gcc 13). On x86_64 the R5 world runs under
+ * r5run with R5's own libraries: there is no shim, no library overlay, and
+ * R5's files are not retagged; the patch and the add-ons are the same.
  *
  * usage: r5setup [--force] [--root DIR] [--build DIR] [SOURCE]
  */
@@ -62,6 +65,12 @@ static const char* kTopDirs[] = {
 	"beos", "home", "apps", "preferences", "var", "demos", NULL
 };
 static const char* kR5Devices[] = { "keyboard", "mouse", "serial_mouse", NULL };
+
+#ifdef __x86_64__
+#	define R5RUN_WORLD 1	/* R5 runs under r5run, not on Renku's libroot */
+#else
+#	define R5RUN_WORLD 0
+#endif
 
 #define BFS_MAGIC1 0x42465331	/* 'BFS1', little endian on x86 volumes */
 
@@ -734,8 +743,8 @@ usage(void)
 		"        or a mounted BeOS 5 volume. Without SOURCE only the steps "
 		"after the copy run.\n"
 		"--force: remove and copy the R5 files again.\n"
-		"--build: where libr5shim.so, r5host.accelerant and r5host_input are "
-		"(default: next to r5setup).\n");
+		"--build: where %sr5host.accelerant and r5host_input are "
+		"(default: next to r5setup).\n", R5RUN_WORLD ? "" : "libr5shim.so, ");
 }
 
 
@@ -783,7 +792,8 @@ main(int argc, char** argv)
 		fail("--root must be an absolute path");
 	while (strlen(gRoot) > 1 && gRoot[strlen(gRoot) - 1] == '/')
 		gRoot[strlen(gRoot) - 1] = '\0';
-	snprintf(path, sizeof(path), "%s/libr5shim.so", gBuild);
+	snprintf(path, sizeof(path), "%s/%s", gBuild,
+		R5RUN_WORLD ? "r5host.accelerant" : "libr5shim.so");
 	if (!exists(path))
 		fail("%s not found; run build.sh first, or give --build DIR", path);
 
@@ -805,10 +815,12 @@ main(int argc, char** argv)
 	}
 
 	patch_app_server();
-	step("retagging R5 ELF files");
-	retag_tree(gRoot);
-	printf("  %ld files retagged\n", gRetagged);
-	build_lib_overlay();
+	if (!R5RUN_WORLD) {
+		step("retagging R5 ELF files");
+		retag_tree(gRoot);
+		printf("  %ld files retagged\n", gRetagged);
+		build_lib_overlay();
+	}
 	install_graphics();
 	install_input();
 	snprintf(path, sizeof(path), "%s/home/config/fonts", gRoot);

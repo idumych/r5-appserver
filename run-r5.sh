@@ -10,6 +10,9 @@
 #                                 to R5_ROOT, e.g. beos/system/servers/registrar)
 # A restart from R5 (_kshutdown_) runs this with R5's environment: r5host
 # and the tools here need Renku's.
+# On 64-bit Renku (x86_64) every R5 team is an r5run process running R5's
+# binaries with R5's own libraries (x64/): "r5run R5_ROOT/beos/...". The
+# R5 environment goes to r5run as R5ENV_* variables, in R5's own paths.
 unset LD_PRELOAD LIBRARY_PATH ADDON_PATH
 PATH=/bin:/boot/system/bin
 R5_ROOT=${R5_ROOT:-/boot/r5}
@@ -18,6 +21,18 @@ LOG=${LOG:-/tmp/r5}
 R5_BOOT=$HERE/run-r5.sh
 export R5_ROOT R5_BOOT
 mkdir -p "$LOG"
+ARCH=$(getarch)
+if [ "$ARCH" = x86_64 ]; then
+	[ -x "$HERE/build/r5run" ] ||
+		{ echo "run-r5: no $HERE/build/r5run; build it with x64/build.sh" >&2; exit 1; }
+	# A team's args (what ps shows and R5 world scripts match) hold only 63
+	# characters and the kernel keeps the path r5run was started by: start
+	# it through a short link so "/tmp/r5run R5_ROOT/beos/..." fits.
+	# R5RUN tells r5run which path to use for the teams it starts itself.
+	R5RUN=/tmp/r5run
+	ln -sfn "$HERE/build/r5run" "$R5RUN"
+	export R5RUN
+fi
 
 running() { ps | grep -v grep | grep -q "$1"; }
 
@@ -55,10 +70,28 @@ r5_environment() {
 	export LD_PRELOAD=$R/lib/libr5shim.so
 }
 
+# 64-bit: R5's SetupEnvironment as it is, in R5's paths (r5run maps
+# /boot/beos, /boot/home... into R5_ROOT). r5run itself keeps Renku's.
+r5run_environment() {
+	export R5ENV_HOME=/boot/home R5ENV_SHELL=/bin/sh R5ENV_USER=baron
+	export R5ENV_GROUP=users R5ENV_BE_HOST_CPU=x86 R5ENV_BUILDHOME=/boot/develop
+	export R5ENV_BETOOLS=/boot/develop/tools/gnupro/bin
+	export R5ENV_BELIBRARIES=/boot/develop/lib/x86
+	export R5ENV_BE_C_COMPILER=gcc R5ENV_BE_CPLUS_COMPILER=g++ R5ENV_BE_LINKER=ld
+	export R5ENV_PATH=.:/boot/home/config/bin:/bin:/boot/apps:/boot/preferences:/boot/beos/apps:/boot/beos/preferences:/boot/develop/tools/gnupro/bin
+	export R5ENV_LIBRARY_PATH=%A/lib:/boot/home/config/lib:/boot/beos/system/lib
+	export R5ENV_ADDON_PATH=%A/add-ons:/boot/home/config/add-ons:/boot/beos/system/add-ons
+	export R5ENV_PWD=/boot
+}
+
 # launch PATH: starts an R5 program from R5_ROOT; its team id is in $team.
 launch() {
 	name=$(basename "$1")
-	(cd "$R5_ROOT" && r5_environment && exec "$R5_ROOT/$1") < /dev/null > "$LOG/$name.log" 2>&1 &
+	if [ "$ARCH" = x86_64 ]; then
+		(cd "$R5_ROOT" && r5run_environment && exec "$R5RUN" "$R5_ROOT/$1") < /dev/null > "$LOG/$name.log" 2>&1 &
+	else
+		(cd "$R5_ROOT" && r5_environment && exec "$R5_ROOT/$1") < /dev/null > "$LOG/$name.log" 2>&1 &
+	fi
 	team=$!
 	echo "run-r5: $name is team $team"
 }

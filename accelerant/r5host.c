@@ -16,6 +16,15 @@
 
 #include "r5host_shared.h"
 
+/* R5's libroot has no strlcpy: on 64-bit Renku this add-on runs with R5's
+   own libraries only (r5run), so it uses nothing R5 lacks. */
+static void
+copy_name(char* to, const char* from, size_t size)
+{
+	strncpy(to, from, size - 1);
+	to[size - 1] = '\0';
+}
+
 
 static area_id sArea = -1;
 static r5host_shared* sShared;
@@ -113,7 +122,7 @@ r5h_accelerant_clone_info_size(void)
 static void
 r5h_get_accelerant_clone_info(void* data)
 {
-	strlcpy((char*)data, R5HOST_AREA_NAME, B_OS_NAME_LENGTH);
+	copy_name((char*)data, R5HOST_AREA_NAME, B_OS_NAME_LENGTH);
 }
 
 
@@ -139,9 +148,9 @@ r5h_get_accelerant_device_info(accelerant_device_info* info)
 {
 	memset(info, 0, sizeof(*info));
 	info->version = B_ACCELERANT_VERSION;
-	strlcpy(info->name, "Renku window", sizeof(info->name));
-	strlcpy(info->chipset, "r5host", sizeof(info->chipset));
-	strlcpy(info->serial_no, "0", sizeof(info->serial_no));
+	copy_name(info->name, "Renku window", sizeof(info->name));
+	copy_name(info->chipset, "r5host", sizeof(info->chipset));
+	copy_name(info->serial_no, "0", sizeof(info->serial_no));
 	info->memory = sShared != NULL ? sShared->size : 0;
 	info->dac_speed = 0;
 	return B_OK;

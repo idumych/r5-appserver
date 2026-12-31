@@ -12,6 +12,7 @@
 #define R5AUDIO_SHARED_H
 
 #include <OS.h>
+#include <stddef.h>
 
 #define R5AUDIO_AREA_NAME	"r5audio ring"
 #define R5AUDIO_INPUT_AREA_NAME	"r5audio input ring"
@@ -30,5 +31,11 @@ typedef struct r5audio_ring {
 	uint32			_reserved[9];
 	int16			data[R5AUDIO_FRAMES * 2];	/* stereo, interleaved */
 } r5audio_ring;
+
+/* Shared between 64-bit programs and 32-bit R5 code: fixed-size fields only
+   (see accelerant/r5host_shared.h). */
+typedef char r5audio_check_size[sizeof(r5audio_ring)
+	== 64 + R5AUDIO_FRAMES * 4 ? 1 : -1];
+typedef char r5audio_check_data[offsetof(r5audio_ring, data) == 64 ? 1 : -1];
 
 #endif	/* R5AUDIO_SHARED_H */

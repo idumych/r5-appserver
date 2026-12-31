@@ -8,6 +8,16 @@
 #define R5HOST_SHARED_H
 
 #include <SupportDefs.h>
+#include <stddef.h>
+
+/* These structs are shared between 64-bit Renku programs (r5host, gcc 13
+   x86_64) and 32-bit R5 code (the accelerant and input add-on, gcc 2.95
+   -m32): fixed-size types only, no pointers or longs, and explicit padding
+   so that every 64-bit field sits at a multiple of 8 on both sides (i386
+   aligns int64 to 4, x86_64 to 8). R5HOST_CHECK fails the build of either
+   side if a layout changes; tests/layoutcheck.c prints them all. */
+#define R5HOST_CHECK(name, condition) \
+	typedef char r5host_check_##name[(condition) ? 1 : -1]
 
 #define R5HOST_AREA_NAME	"r5host framebuffer"
 #define R5HOST_MAGIC		0x52354853	/* 'R5HS' */
@@ -37,6 +47,11 @@ typedef struct r5host_shared {
 	uint32	display_x, display_y;
 } r5host_shared;
 
+R5HOST_CHECK(shared_size, sizeof(r5host_shared) == 892);
+R5HOST_CHECK(shared_cursor, offsetof(r5host_shared, cursor_hot_x) == 32);
+R5HOST_CHECK(shared_palette, offsetof(r5host_shared, palette) == 108);
+R5HOST_CHECK(shared_display, offsetof(r5host_shared, display_y) == 888);
+
 /* Every R5 team maps the frame buffer area here (libr5shim), as R5 had it
    in kernel space at one address for all teams: BDirectWindow clients get
    the app_server's frame buffer pointer and write through it. */
@@ -50,6 +65,7 @@ typedef struct r5host_shared {
 
 typedef struct r5host_event {
 	uint32	what;			/* B_MOUSE_MOVED, B_KEY_DOWN, ... */
+	uint32	_pad0;
 	int64	when;
 	float	x, y;			/* 0..1 across the R5 screen */
 	int32	buttons;
@@ -62,7 +78,14 @@ typedef struct r5host_event {
 	uint8	states[16];
 	int32	repeat;			/* be:key_repeat */
 	int32	old_modifiers;	/* be:old_modifiers */
+	uint32	_pad1;
 } r5host_event;
+
+R5HOST_CHECK(event_size, sizeof(r5host_event) == 88);
+R5HOST_CHECK(event_when, offsetof(r5host_event, when) == 8);
+R5HOST_CHECK(event_x, offsetof(r5host_event, x) == 16);
+R5HOST_CHECK(event_bytes, offsetof(r5host_event, bytes) == 52);
+R5HOST_CHECK(event_old, offsetof(r5host_event, old_modifiers) == 80);
 
 /* Clipboard text (text/plain), both ways: r5host bridges Renku's clipboard,
    the r5host_input add-on R5's. Ports are created by r5host. */
@@ -84,10 +107,16 @@ typedef struct r5host_drop {
 	int32	modifiers;
 } r5host_drop;
 
+R5HOST_CHECK(drop_size, sizeof(r5host_drop) == 16);
+
 typedef struct r5host_drop_entry {
 	int32	device;
+	uint32	_pad0;
 	int64	directory;
 	char	name[256];
 } r5host_drop_entry;
+
+R5HOST_CHECK(drop_entry_size, sizeof(r5host_drop_entry) == 272);
+R5HOST_CHECK(drop_entry_directory, offsetof(r5host_drop_entry, directory) == 8);
 
 #endif	/* R5HOST_SHARED_H */
