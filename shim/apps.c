@@ -23,15 +23,36 @@
  * - A Renku program started from the R5 world doesn't get the shim:
  *   LD_PRELOAD and LIBRARY_PATH are dropped from its environment (the shim's
  *   R5 stat layout and R5 paths broke Renku's ls and bash).
+ *
+ * Time preferences: R5 kept the time zone file name and the RTC's GMT flag
+ * in the kernel (_kget_tzfilename_, _kset_tzfilename_, _kget_rtc_info_).
+ * The R5 world keeps its own, in R5's settings (r5shim_timezone), and
+ * never changes Renku's clock or time zone: set_timezone and stime only
+ * record or log. Signatures from Time's call sites:
+ *   _kget_tzfilename_(char buffer[B_PATH_NAME_LENGTH]): B_NO_INIT if none
+ *   _kset_tzfilename_(const char* name, size_t length, bool isGMT);
+ *     Time passes (NULL, 0, isGMT) after writing RTC_time_settings
+ *   _kget_rtc_info_(rtc_info*): 16 bytes, unused by Time
+ *
+ * app_server's xgetpid() (its thread id, used by its RW locks to tell the
+ * write owner and by grSetOwnerThread) caches one (stack page, thread id)
+ * pair. Renku hands a dead thread's stack to the next new thread at once,
+ * so the new thread could get the dead thread's id. The cache hit branch
+ * is patched in memory to always read the id from TLS, after checking the
+ * bytes. (This alone doesn't fix the deadlock after an app is killed:
+ * see NOTES.md.)
  */
 
 #include <OS.h>
 #include <Drivers.h>
+#include <image.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "r5shim.h"
@@ -164,4 +185,129 @@ execve(const char* path, char* const argv[], char* const env[])
 			dlsym(RTLD_NEXT, "execve");
 	}
 	return real(mapped, argv, r5_exec_env(mapped, (char**)env));
+}
+
+
+//	#pragma mark - time zone
+
+
+static void
+timezone_file(char* path, size_t size)
+{
+	snprintf(path, size, "%s/home/config/settings/r5shim_timezone", root());
+}
+
+
+status_t
+_kget_tzfilename_(char* buffer)
+{
+	char path[B_PATH_NAME_LENGTH];
+	ssize_t length;
+	int fd;
+
+	timezone_file(path, sizeof(path));
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return B_NO_INIT;
+	length = read(fd, buffer, B_PATH_NAME_LENGTH - 1);
+	close(fd);
+	if (length <= 0)
+		return B_NO_INIT;
+	buffer[length] = '\0';
+	return B_OK;
+}
+
+
+static status_t
+save_timezone(const char* name)
+{
+	char path[B_PATH_NAME_LENGTH];
+	int fd;
+
+	timezone_file(path, sizeof(path));
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return B_ERROR;
+	write(fd, name, strlen(name));
+	close(fd);
+	return B_OK;
+}
+
+
+status_t
+_kset_tzfilename_(const char* name, size_t length, bool isGMT)
+{
+	if (name != NULL && name[0] != '\0')
+		return save_timezone(name);
+	return B_OK;
+}
+
+
+status_t
+_kget_rtc_info_(void* info)
+{
+	memset(info, 0, 16);
+	*(uint32*)info = (uint32)real_time_clock();
+	return B_OK;
+}
+
+
+/*!	R5's set_timezone(path to a time zone file): the R5 world's own. */
+status_t
+set_timezone(const char* name)
+{
+	if (name == NULL)
+		return B_BAD_VALUE;
+	return save_timezone(name);
+}
+
+
+/*!	R5's Time sets the clock with stime(); the R5 world leaves Renku's
+	clock alone.
+*/
+int
+stime(const time_t* t)
+{
+	fprintf(stderr, "r5shim: not setting Renku's clock\n");
+	return 0;
+}
+
+
+//	#pragma mark - app_server's thread id cache
+
+
+static void __attribute__((constructor))
+patch_app_server_xgetpid(void)
+{
+	/* xgetpid at 0x6fca8: push %ebp; mov %esp,%ebp; sub $4,%esp;
+	   lea -4(%ebp),%eax; shr $12,%eax ... cmp %eax,cache (0x6fccd);
+	   jne miss (0x6fcd3, 75 1b) */
+	static const uint8 kPrologue[] = { 0x55, 0x89, 0xe5, 0x83, 0xec, 0x04,
+		0x8d, 0x45, 0xfc, 0xc1, 0xe8, 0x0c };
+	image_info info;
+	int32 cookie = 0;
+	uint8* text;
+	size_t length;
+
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		if (info.type == B_APP_IMAGE)
+			break;
+	}
+	if (info.type != B_APP_IMAGE)
+		return;
+	length = strlen(info.name);
+	if (length < 11 || strcmp(info.name + length - 11, "/app_server") != 0
+		|| info.text_size < 0x6fcd5)
+		return;
+
+	text = (uint8*)info.text;
+	if (memcmp(text + 0x6fca8, kPrologue, sizeof(kPrologue)) != 0
+		|| text[0x6fccd] != 0x39 || text[0x6fcce] != 0x05
+		|| text[0x6fcd3] != 0x75 || text[0x6fcd4] != 0x1b) {
+		fprintf(stderr, "r5shim: unknown app_server, xgetpid not patched\n");
+		return;
+	}
+	text[0x6fcd3] = 0xeb;
+	if (getenv("R5SHIM_TRACE") != NULL)
+		fprintf(stderr, "r5shim: app_server xgetpid patched\n");
 }

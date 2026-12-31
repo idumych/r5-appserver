@@ -139,8 +139,19 @@ main(int argc, char** argv)
 				== B_OK)
 			threads[count++] = info.thread;
 	}
-	for (i = 0; i < count; i++)
+	// A thread in receive_data() doesn't stop until data arrives; once the
+	// debugger is gone it would then stop for the debug_server and stay
+	// stopped (R5's picasso thread did). Such threads are left alone.
+	for (i = 0; i < count; i++) {
+		if (get_thread_info(threads[i], &info) == B_OK
+			&& info.state == B_THREAD_RECEIVING) {
+			printf("thread %ld %s: in receive_data, not stopped\n",
+				(long)threads[i], info.name);
+			threads[i--] = threads[--count];
+			continue;
+		}
 		debug_thread(threads[i]);
+	}
 
 	// Wait until the threads have stopped (or 2 s pass).
 	while (debugged < count) {
