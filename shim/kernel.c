@@ -31,8 +31,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 
 #include "r5shim.h"
@@ -194,7 +196,15 @@ _kshutdown_(bool reboot)
 		/* The new world must not inherit the old one's shim. */
 		unsetenv("LD_PRELOAD");
 		snprintf(command, sizeof(command), "sleep 3; exec /bin/sh '%s'", boot);
-		execl("/bin/sh", "sh", "-c", command, (char*)NULL);
+		{
+			/* Renku's sh, not R5's: past the shim's exec wrappers. */
+			char* argv[] = { "sh", "-c", command, NULL };
+			int (*realExecve)(const char*, char* const[], char* const[])
+				= (int (*)(const char*, char* const[], char* const[]))
+					dlsym(RTLD_NEXT, "execve");
+			if (realExecve != NULL)
+				realExecve("/bin/sh", argv, environ);
+		}
 		_exit(1);
 	}
 	if (child > 0) {
@@ -913,4 +923,212 @@ map_frame_buffer(void)
 	if (area < 0 && getenv("R5SHIM_TRACE") != NULL)
 		fprintf(stderr, "r5shim: frame buffer not mapped: %s\n",
 			strerror(area));
+}
+
+
+/*	#pragma mark - starting programs */
+
+
+/*	Renku's exec*(), system() and popen() call execve() inside libroot,
+	past the shim's execve() (apps.c): "/bin/sh" was Renku's bash, run with
+	the shim preloaded. These go through the shim's execve(), which runs
+	R5's /bin and /etc files and drops the shim for Renku programs.
+*/
+
+#define MAX_EXEC_ARGS	256
+
+
+int
+execv(const char* path, char* const argv[])
+{
+	return execve(path, argv, environ);
+}
+
+
+int
+execvp(const char* file, char* const argv[])
+{
+	const char* paths = getenv("PATH");
+	char path[B_PATH_NAME_LENGTH];
+	int error = ENOENT;
+
+	if (file == NULL || file[0] == '\0') {
+		errno = ENOENT;
+		return -1;
+	}
+	if (strchr(file, '/') != NULL)
+		return execv(file, argv);
+	if (paths == NULL)
+		paths = "/bin";
+	while (*paths != '\0') {
+		size_t length = strcspn(paths, ":");
+		if ((size_t)snprintf(path, sizeof(path), "%.*s/%s", (int)length,
+				paths, file) < sizeof(path)) {
+			execv(length > 0 ? path : file, argv);
+			if (errno != ENOENT && errno != ENOTDIR)
+				error = errno;
+		}
+		paths += length;
+		if (*paths == ':')
+			paths++;
+	}
+	errno = error;
+	return -1;
+}
+
+
+static int
+collect_args(const char* first, va_list args, char** argv)
+{
+	int count = 0;
+	argv[count++] = (char*)first;
+	while (argv[count - 1] != NULL) {
+		if (count == MAX_EXEC_ARGS) {
+			errno = E2BIG;
+			return -1;
+		}
+		argv[count++] = va_arg(args, char*);
+	}
+	return 0;
+}
+
+
+int
+execl(const char* path, const char* arg, ...)
+{
+	char* argv[MAX_EXEC_ARGS];
+	va_list args;
+	int result;
+	va_start(args, arg);
+	result = collect_args(arg, args, argv);
+	va_end(args);
+	return result < 0 ? -1 : execv(path, argv);
+}
+
+
+int
+execlp(const char* file, const char* arg, ...)
+{
+	char* argv[MAX_EXEC_ARGS];
+	va_list args;
+	int result;
+	va_start(args, arg);
+	result = collect_args(arg, args, argv);
+	va_end(args);
+	return result < 0 ? -1 : execvp(file, argv);
+}
+
+
+/*!	Starts "sh -c command" with fd 0 or 1 replaced by childFD (if >= 0),
+	closing closeFD in the child. */
+static pid_t
+start_shell(const char* command, int childFD, int target, int closeFD)
+{
+	pid_t child = fork();
+	if (child == 0) {
+		if (childFD >= 0 && childFD != target) {
+			dup2(childFD, target);
+			close(childFD);
+		}
+		if (closeFD >= 0)
+			close(closeFD);
+		execl("/bin/sh", "sh", "-c", command, (char*)NULL);
+		_exit(127);
+	}
+	return child;
+}
+
+
+static int
+wait_for(pid_t child)
+{
+	int status;
+	while (waitpid(child, &status, 0) < 0) {
+		if (errno != EINTR)
+			return -1;
+	}
+	return status;
+}
+
+
+int
+system(const char* command)
+{
+	pid_t child;
+	if (command == NULL)
+		return 1;
+	child = start_shell(command, -1, -1, -1);
+	return child < 0 ? -1 : wait_for(child);
+}
+
+
+/* popen()ed streams and their shells, for pclose(). */
+static struct {
+	FILE*	file;
+	pid_t	child;
+} sPopened[32];
+static pthread_mutex_t sPopenLock = PTHREAD_MUTEX_INITIALIZER;
+
+
+FILE*
+popen(const char* command, const char* mode)
+{
+	int fds[2], reading = mode != NULL && mode[0] == 'r', i;
+	pid_t child;
+	FILE* file;
+
+	if (command == NULL || mode == NULL || (mode[0] != 'r' && mode[0] != 'w')
+		|| pipe(fds) != 0)
+		return NULL;
+	child = start_shell(command, fds[reading ? 1 : 0], reading ? 1 : 0,
+		fds[reading ? 0 : 1]);
+	close(fds[reading ? 1 : 0]);
+	if (child < 0) {
+		close(fds[reading ? 0 : 1]);
+		return NULL;
+	}
+	file = fdopen(fds[reading ? 0 : 1], reading ? "r" : "w");
+	if (file == NULL) {
+		close(fds[reading ? 0 : 1]);
+		wait_for(child);
+		return NULL;
+	}
+	pthread_mutex_lock(&sPopenLock);
+	for (i = 0; i < 32 && sPopened[i].file != NULL; i++)
+		;
+	if (i < 32) {
+		sPopened[i].file = file;
+		sPopened[i].child = child;
+	}
+	pthread_mutex_unlock(&sPopenLock);
+	if (i == 32) {
+		fclose(file);
+		wait_for(child);
+		errno = EMFILE;
+		return NULL;
+	}
+	return file;
+}
+
+
+int
+pclose(FILE* file)
+{
+	pid_t child = -1;
+	int i;
+	pthread_mutex_lock(&sPopenLock);
+	for (i = 0; i < 32; i++) {
+		if (sPopened[i].file == file && file != NULL) {
+			child = sPopened[i].child;
+			sPopened[i].file = NULL;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&sPopenLock);
+	if (child < 0) {
+		errno = ECHILD;
+		return -1;
+	}
+	fclose(file);
+	return wait_for(child);
 }
