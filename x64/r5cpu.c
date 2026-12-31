@@ -502,13 +502,15 @@ r5_crash(const char* why, void* opaque)
 }
 
 
+uint32_t r5_stub_signal_handler(int sig, uint32_t* flags,
+	uint32_t* userData);
+
+
+/* kobj's replaces this; until then the minimal one of r5stubs.c */
 __attribute__((weak)) uint32_t
 r5_signal_handler(int sig, uint32_t* flags, uint32_t* userData)
 {
-	(void)sig;
-	*flags = 0;
-	*userData = 0;
-	return 0;
+	return r5_stub_signal_handler(sig, flags, userData);
 }
 
 
