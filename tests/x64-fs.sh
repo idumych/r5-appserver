@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: MIT
 # The R5 file system calls of r5run, with R5's own tools, on 64-bit Renku:
 #   sh tests/x64-fs.sh [path/to/r5run]
-# Needs the R5 tree at $R5_ROOT (default /boot/r5). Works in
+# Needs the R5 tree at $R5_ROOT (default /boot/r5), with its attributes
+# (Tracker needs the MIME types and icons): tar drops them, Renku's zip
+# keeps them: `cd /boot && zip -qry r5.zip r5` on a VM that has the tree,
+# `cd /boot && unzip -qo r5.zip` on this one. Works in
 # $R5_ROOT/home/x64-fs-test and removes it at the end.
 
 R=${1:-build/r5run}
