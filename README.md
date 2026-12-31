@@ -64,6 +64,11 @@ or semaphores, mount or unmount volumes, set Renku's clock, or write to
 disk devices. Details: the "R5 programs and Renku's files" section of
 [NOTES.md](NOTES.md).
 
+This guards against R5 code's own writes; it is not a sandbox. A Renku
+program started from the R5 world runs without the shim and may do
+anything the user may: an R5 shell whose PATH reaches /boot/system/bin
+runs Renku's mkdir, which can write in /boot/system.
+
 Goal 2, R5 apps as seamless windows on the Renku desktop, comes later.
 
 Technical notes: [NOTES.md](NOTES.md). Licence: MIT.
