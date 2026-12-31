@@ -371,3 +371,21 @@ _start_thread(thread_func function, const char* name, void* data)
 		resume_thread(thread);
 	return thread;
 }
+
+
+//	#pragma mark - disks
+
+
+int
+r5_is_written_disk(int fd)
+{
+	static int (*realIoctl)(int, unsigned long, void*, size_t);
+	device_geometry geometry;
+	int mode = fcntl(fd, F_GETFL);
+	if (mode < 0 || (mode & O_ACCMODE) == O_RDONLY)
+		return 0;
+	if (realIoctl == NULL)
+		realIoctl = (int (*)(int, unsigned long, void*, size_t))
+			dlsym(RTLD_NEXT, "ioctl");
+	return realIoctl(fd, B_GET_GEOMETRY, &geometry, sizeof(geometry)) == 0;
+}

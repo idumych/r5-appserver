@@ -248,6 +248,10 @@ finish_open(int fd, int coe)
 	struct stat st;
 	if (fd < 0)
 		return fd;
+	if (r5_is_written_disk(fd)) {
+		_kern_close(fd);
+		return B_READ_ONLY_DEVICE;
+	}
 	if (_kern_read_stat(fd, NULL, false, &st, sizeof(st)) == B_OK
 		&& S_ISDIR(st.st_mode)) {
 		int dir = _kern_open_dir(fd, NULL);

@@ -139,6 +139,10 @@ open(const char* path, int flags, ...)
 		real = (int (*)(const char*, int, ...))next("open");
 
 	fd = real(mapped, flags, mode);
+	if (fd >= 0 && r5_is_written_disk(fd)) {
+		close(fd);
+		fd = real(mapped, (flags & ~O_ACCMODE) | O_RDONLY, mode);
+	}
 	trace("open %s -> %d", mapped, fd);
 	if (fd >= 0 && mapped != path && strstr(mapped, "/dev/graphics/") != NULL)
 		sGraphicsFD = fd;
