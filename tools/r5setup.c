@@ -464,7 +464,9 @@ copy_tree(const char* volume, int force)
 	if (!exists(path))
 		fail("%s does not look like BeOS 5 (no beos/system/servers/app_server)",
 			volume);
-	if (force) {
+	/* Only in a root that holds R5: --root /boot --force must not remove
+	   Renku's /boot/home. */
+	if (force && already_copied()) {
 		static const char* kRemove[] = { "beos", "home", "apps", "preferences",
 			"var", "demos", "lib", "dev", NULL };
 		for (i = 0; kRemove[i] != NULL; i++) {
