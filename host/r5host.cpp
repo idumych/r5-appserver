@@ -8,12 +8,16 @@
 
 #include <Application.h>
 #include <Bitmap.h>
+#include <Cursor.h>
 #include <MessageRunner.h>
 #include <View.h>
 #include <Window.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include <InterfaceDefs.h>
 
 #include "../accelerant/r5host_shared.h"
 
@@ -54,6 +58,69 @@ private:
 };
 
 
+/*!	Sends mouse and keyboard messages for the screen view to the R5
+	input_server's r5host_input add-on, through a port.
+*/
+static void
+forward_event(BMessage* message, BView* view)
+{
+	static port_id port = -1;
+	if (port < 0) {
+		port = create_port(64, R5HOST_INPUT_PORT);
+		if (port < 0)
+			return;
+	}
+
+	r5host_event event;
+	memset(&event, 0, sizeof(event));
+	event.what = message->what;
+	event.when = system_time();
+	message->FindInt64("when", &event.when);
+
+	BPoint where;
+	if (message->FindPoint("be:view_where", &where) == B_OK
+		|| message->FindPoint("where", &where) == B_OK) {
+		if (message->HasPoint("be:view_where") == false)
+			view->ConvertFromScreen(&where);
+		BRect bounds = view->Bounds();
+		event.x = where.x / (bounds.Width() + 1);
+		event.y = where.y / (bounds.Height() + 1);
+		if (event.x < 0) event.x = 0;
+		if (event.y < 0) event.y = 0;
+		if (event.x > 1) event.x = 1;
+		if (event.y > 1) event.y = 1;
+	}
+	message->FindInt32("buttons", &event.buttons);
+	message->FindInt32("clicks", &event.clicks);
+	message->FindInt32("modifiers", &event.modifiers);
+	message->FindInt32("key", &event.key);
+	message->FindInt32("raw_char", &event.raw_char);
+	message->FindInt32("be:key_repeat", &event.repeat);
+	message->FindInt32("be:old_modifiers", &event.old_modifiers);
+	float delta;
+	if (message->FindFloat("be:wheel_delta_x", &delta) == B_OK)
+		event.wheel_x = (int32)delta;
+	if (message->FindFloat("be:wheel_delta_y", &delta) == B_OK)
+		event.wheel_y = (int32)delta;
+	const char* bytes;
+	if (message->FindString("bytes", &bytes) == B_OK)
+		strlcpy(event.bytes, bytes, sizeof(event.bytes));
+	const void* states;
+	ssize_t size;
+	if (message->FindData("states", B_UINT8_TYPE, &states, &size) == B_OK)
+		memcpy(event.states, states, min_c(size, (ssize_t)sizeof(event.states)));
+
+	static int debug = getenv("R5HOST_DEBUG") != NULL;
+	if (debug && event.what != B_MOUSE_MOVED) {
+		fprintf(stderr, "r5host: %.4s key %#lx mods %#lx bytes '%s' buttons %ld\n",
+			(char*)&event.what, (long)event.key, (long)event.modifiers,
+			event.bytes, (long)event.buttons);
+	}
+	write_port_etc(port, R5HOST_EVENT_CODE, &event, sizeof(event),
+		B_RELATIVE_TIMEOUT, 0);
+}
+
+
 class HostWindow : public BWindow {
 public:
 	HostWindow(r5host_shared* shared)
@@ -63,6 +130,41 @@ public:
 	{
 		fView = new ScreenView(Bounds(), shared);
 		AddChild(fView);
+
+		// R5's app_server draws its own cursor: hide Renku's over the view.
+		static const uint8 kBlank[68] = { 16, 1, 0, 0 };
+		BCursor blank(kBlank);
+		fView->SetViewCursor(&blank);
+	}
+
+	virtual void DispatchMessage(BMessage* message, BHandler* handler)
+	{
+		switch (message->what) {
+			case B_MOUSE_DOWN:
+				fView->SetMouseEventMask(B_POINTER_EVENTS,
+					B_NO_POINTER_HISTORY);
+				forward_event(message, fView);
+				return;
+			case B_MOUSE_MOVED:
+			case B_MOUSE_UP:
+			case B_MOUSE_WHEEL_CHANGED:
+				forward_event(message, fView);
+				return;
+			case B_KEY_DOWN:
+			case B_KEY_UP:
+			case B_UNMAPPED_KEY_DOWN:
+			case B_UNMAPPED_KEY_UP:
+			case B_MODIFIERS_CHANGED:
+				forward_event(message, fView);
+				return;
+		}
+		BWindow::DispatchMessage(message, handler);
+	}
+
+	virtual void WindowActivated(bool active)
+	{
+		if (active)
+			fView->MakeFocus(true);
 	}
 
 	virtual void MessageReceived(BMessage* message)

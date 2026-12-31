@@ -21,4 +21,25 @@ typedef struct r5host_shared {
 	uint32	size;			/* of the frame buffer */
 } r5host_shared;
 
+/* Input: r5host writes these to the port R5HOST_INPUT_PORT; the
+   r5host_input add-on in R5's input_server turns them into BMessages. */
+#define R5HOST_INPUT_PORT	"r5host input"
+#define R5HOST_EVENT_CODE	'r5ev'
+
+typedef struct r5host_event {
+	uint32	what;			/* B_MOUSE_MOVED, B_KEY_DOWN, ... */
+	int64	when;
+	float	x, y;			/* 0..1 across the R5 screen */
+	int32	buttons;
+	int32	clicks;
+	int32	modifiers;
+	int32	key;
+	int32	raw_char;
+	int32	wheel_x, wheel_y;
+	char	bytes[8];
+	uint8	states[16];
+	int32	repeat;			/* be:key_repeat */
+	int32	old_modifiers;	/* be:old_modifiers */
+} r5host_event;
+
 #endif	/* R5HOST_SHARED_H */
