@@ -110,9 +110,7 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   0.8%, Renku's app_server 0.1% of one CPU (full copies at 640x480 cost 1.8% + 3.8%). Dragging an R5
   window: 3.5% + 1.9%. R5's app_server: 0.1% idle, 1.1% dragging.
 - Mouse wheel scrolls R5 Tracker windows. Control works (Ctrl+A in R5 Terminal's bash moves to the line
-  start). Ctrl+C reaches R5 Terminal, but doesn't interrupt:
-  R5's stty -a shows isig/icanon/echo set, yet `cat` gets no echo, so R5's termios doesn't reach Renku's
-  tty (shim side).
+  start). Ctrl+C in R5 Terminal: see "Terminal and tty" below.
 - Clipboard: text/plain both ways. r5host watches Renku's be_clipboard and sends text to the port
   "r5host clipboard to r5"; the r5host_input add-on (inside R5's input_server, an R5 BApplication, so
   be_clipboard is R5's) polls that port and R5's SystemCount() every 300 ms and sends R5 changes to
@@ -232,8 +230,8 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   /boot/system to Renku's.
   - ftp to ftp.gnu.org logs in and talks. Listings fail: R5's ftp has no passive mode, and the
     server refuses PORT from behind QEMU's NAT.
-  - telnet connects and receives (strace shows recv), but prints nothing from a pipe (R5 tty ioctls
-    'ichr'/'ochr' fail; see tty.c).
+  - telnet works from R5 Terminal, interactive and from a pipe (`(echo x; sleep 2) | telnet 127.0.0.1
+    22` prints sshd's banner and reply). Needed 'ichr'/'ochr' and _socket_interrupt() (tty.c).
   - ping: "send: General system error" (raw socket).
   - NetPositive fetches http://example.com (the window title becomes "Example Domain"), then hangs
     drawing it: its window thread waits in BBitmap::AddChild -> view_builder -> _BSession_::sread
@@ -262,7 +260,7 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 | App | State | Notes / cause |
 |---|---|---|
 | Tracker | works | Crashed seconds after start in DeviceList::ScanDirectory (automounter): Renku's B_GET_GEOMETRY (24 bytes) and B_GET_PARTITION_INFO (adds physical_block_size) wrote past R5's structs and smashed the stack. apps.c converts both. |
-| Terminal | works (partly) | /dev/pt and /dev/tt are the same on Renku. `/bin/sh -login` is now R5's bash 2.03 with R5's /etc/profile: "/bin/x" and "/etc/x" map to R5's file when R5 has one. Typing, ls, ps work. Ctrl+C and echo for `cat` don't (termios, being done in tty.c by the input agent). |
+| Terminal | works (partly) | /dev/pt and /dev/tt are the same on Renku. `/bin/sh -login` is now R5's bash 2.03 with R5's /etc/profile: "/bin/x" and "/etc/x" map to R5's file when R5 has one. Typing, ls, ps work. Ctrl+C, echo, backspace, `stty -a` and `stty size` after a resize work (shim/tty.c, "Terminal and tty"). |
 | StyledEdit | works | Typing, menus, Save As panel, file plus R5 attributes (styles, wrap, be:encoding, BEOS:TYPE). The panel opens in the launch cwd (/boot/r5 from run-r5.sh). |
 | ShowImage | works | PNG through R5's PNGTranslator (no GIF translator in R5). |
 | NetPositive | works | Start page, then http://example.com loads and draws (several windows, one team). Once, a URL typed 2 s after launch, during the start page load, hung the window in BBitmap::AddChild -> view_builder -> sread with the app_server's threads idle in sread2 and both session ports empty (the server never sent the reply); 3 more tries did not reproduce it. HTTPS is not expected to work. |
@@ -343,3 +341,35 @@ saw R5's /boot/home.
   games that page-flip with MoveDisplayArea (virtual height 2x) will fail to set their mode.
 - debugger() called by R5 code (libmidi2) now writes /tmp/r5/crash-<program>-<team>.log and ends
   the team, as R5's debug_server did without a debugger; run-r5.sh starts midi_server.
+
+## Terminal and tty (shim/tty.c)
+
+From R5's Terminal, stty, sh and telnet binaries:
+- termios needs no conversion: TCGETA/TCSETA*/TCFLSH/TIOCGWINSZ/TIOCSWINSZ have the same numbers, and
+  R5's struct termios (32-bit flag words) lines up with Renku's (16-bit flags, speeds in the high
+  halves): flags, c_line and c_cc[11] at 19 sit at the same offsets.
+- R5 Terminal sends two private ioctls to the pty master: 'pgid' (group by value, after
+  load_image() and setpgid(child, child)) and 'wsiz' (struct winsize*, on resize) -> TIOCSWINSZ.
+- Renku's tty takes a foreground group only from its session, and R5's shell never had a
+  controlling tty, so Ctrl+C reached nobody. A program R5 starts with load_image() while its fd 0 is a
+  tty that isn't the caller's controlling tty gets R5SHIM_SETSID; the parent's setpgid() for it is
+  skipped and the child's shim does setsid(), TIOCSCTTY and tcsetpgrp(). The variable is removed from
+  the original environ array in place: R5's bash reads main()'s envp, so unsetenv() wasn't enough
+  and every command bash ran stole the tty. 'pgid' is then a no-op.
+- Ctrl+C never writes ^C. BTermView::KeyDown (key 0x4e with Control) sends 'sig2' to BShell::Data,
+  which makes the master O_NONBLOCK so the reader/writer threads come back idle; then
+  BShell::Obj::sigproc does TCFLSH and ioctl 0x800a (TCSETDTR) with 1, which R5's pty master took
+  as "interrupt the foreground group". Renku doesn't wake a read() that is already blocked when
+  O_NONBLOCK is set, so sigproc never ran. The shim's fcntl(): turning on O_NONBLOCK on a pty master
+  (/dev/pt/*) without a TCFLSH just before writes VINTR to it, if ISIG is set; Renku's tty then
+  signals the group, and the echo wakes the reader. 0x800a on a master is a no-op.
+- telnet's tty_select() polls with 'ichr'/'ochr' (int*, > 0 = ready), on any fd: FIONREAD's count
+  where Renku has one, else poll(). It waits in two threads and stops the other with R5's
+  _socket_interrupt(), a no-op in Renku's libnetwork (and SIGINT is ignored), so it hung when input
+  ended. The shim's select() waits in 100 ms slices and fails with EINTR after a
+  _socket_interrupt(). telnet's kill(thread, SIGINT) prints "kill of Renku team N refused"
+  (kernel.c's kill() takes the thread id for a team); harmless, the signal is ignored there.
+- Tested in R5 Terminal on r5as3: Ctrl+C ends `sleep 300` and `cat`; `cat` echoes, backspace
+  erases; `stty -echoe` shows in `stty -a` and back; dragging the window bigger: `stty size`
+  24 80 -> 38 114; telnet to sshd interactive and from a pipe.
+

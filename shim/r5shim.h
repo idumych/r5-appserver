@@ -25,6 +25,20 @@ int r5_convert_ioctl(int fd, unsigned long op, void* buffer,
 	the result in *result, else 0. */
 int r5_media_ioctl(int fd, unsigned long op, void* buffer, int* result);
 
+/*!	Converts R5's tty ioctls that Renku's tty doesn't know (tty.c):
+	returns 1 with the result in *result, else 0. */
+int r5_tty_ioctl(int fd, unsigned long op, void* buffer,
+	int (*real)(int, unsigned long, ...), int* result);
+
+/*!	Environment and bookkeeping for a child load_image() starts while fd 0
+	is a tty: it becomes a session leader with that tty (tty.c). */
+char** r5_tty_child_env(char** env);
+void r5_tty_child_started(thread_id child, char** env, char** childEnv);
+
+/*!	Whether fd is a disk device open for writing, which R5 programs must
+	not have: R5 never writes Renku's disks (apps.c). */
+int r5_is_written_disk(int fd);
+
 /*!	R5's /bin or /etc file for path, in buffer, or NULL (apps.c). */
 const char* r5_unix_path(const char* path, char* buffer, size_t size);
 

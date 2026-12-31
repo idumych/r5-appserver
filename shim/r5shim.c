@@ -139,6 +139,10 @@ open(const char* path, int flags, ...)
 		real = (int (*)(const char*, int, ...))next("open");
 
 	fd = real(mapped, flags, mode);
+	if (fd >= 0 && r5_is_written_disk(fd)) {
+		close(fd);
+		fd = real(mapped, (flags & ~O_ACCMODE) | O_RDONLY, mode);
+	}
 	trace("open %s -> %d", mapped, fd);
 	if (fd >= 0 && mapped != path && strstr(mapped, "/dev/graphics/") != NULL)
 		sGraphicsFD = fd;
@@ -174,6 +178,8 @@ ioctl(int fd, unsigned long op, ...)
 		if (r5_media_ioctl(fd, op, buffer, &result))
 			return result;
 		if (r5_convert_ioctl(fd, op, buffer, real, &result))
+			return result;
+		if (r5_tty_ioctl(fd, op, buffer, real, &result))
 			return result;
 	}
 	return real(fd, op, buffer, length);
@@ -342,7 +348,12 @@ load_image(int32 argc, const char** argv, const char** env)
 		args[0] = buffer;
 	} else
 		args[0] = r5_path(argv[0], buffer, sizeof(buffer));
-	thread = real(argc, args, (const char**)r5_exec_env(args[0], (char**)env));
+	{
+		char** childEnv = r5_exec_env(args[0], (char**)env);
+		char** ttyEnv = r5_tty_child_env(childEnv);
+		thread = real(argc, args, (const char**)ttyEnv);
+		r5_tty_child_started(thread, childEnv, ttyEnv);
+	}
 	trace("load_image %s -> %ld", args[0], (long)thread);
 	return thread;
 }
