@@ -92,5 +92,9 @@ and, for the package, `sh packaging/build-hpkg.sh`.
 
 `r5setup` on x86_64 copies R5 and patches its app_server as above, and
 installs the add-ons, but makes no `lib` overlay and retags nothing:
-r5run loads R5's files as they are. `run-r5.sh` starts each R5 server as
+r5run loads R5's files as they are. It rewrites the tree's links to
+absolute R5 paths (`/boot/beos/apps/StyledEdit`) to the files they name in
+`/boot/r5`, so that Renku can follow them. Keep only one R5 tree on the
+volume: R5 finds apps by signature with a query over the whole volume and
+may start another tree's servers. r5setup warns when it finds one. `run-r5.sh` starts each R5 server as
 `r5run /boot/r5/beos/...`; `sh tests/smoke64.sh` checks a running world.
