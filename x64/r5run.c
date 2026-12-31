@@ -59,7 +59,7 @@ main(int argc, char** argv)
 	const char* program = argv[1];
 	const char* leaf = strrchr(program, '/') ? strrchr(program, '/') + 1
 		: program;
-	if (r5_cpu_init(strcmp(program, "--selftest") == 0 ? "selftest" : leaf)
+	if (r5_cpu_init(strncmp(program, "--selftest", 10) == 0 ? "selftest" : leaf)
 			!= 0) {
 		fprintf(stderr, "r5run: can't set up the 32-bit side\n");
 		return 1;
@@ -67,6 +67,9 @@ main(int argc, char** argv)
 	r5_register_stubs();
 	r5_register_table();
 
+	if (strcmp(program, "--selftest-fast") == 0)
+		r5_selftest_fast(argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0)
+			: 1000000);
 	if (strcmp(program, "--selftest") == 0)
 		r5_selftest(argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 1000000);
 

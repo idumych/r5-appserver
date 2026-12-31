@@ -123,24 +123,6 @@ r5_convert_ioctl(int fd, unsigned long op, void* buffer,
 //	#pragma mark - programs started from the R5 world
 
 
-/*!	R5's file for "/bin/x" or "/etc/x" if R5 has one: in buffer, else NULL. */
-const char*
-r5_unix_path(const char* path, char* buffer, size_t size)
-{
-	static int (*realAccess)(const char*, int);
-
-	if (strncmp(path, "/bin/", 5) != 0 && strncmp(path, "/etc/", 5) != 0)
-		return NULL;
-	if (path[5] == '\0')
-		return NULL;
-	if (snprintf(buffer, size, "%s/beos%s", r5_root(), path) >= (int)size)
-		return NULL;
-	if (realAccess == NULL)
-		realAccess = (int (*)(const char*, int))dlsym(RTLD_NEXT, "access");
-	if (realAccess == NULL || realAccess(buffer, F_OK) != 0)
-		return NULL;
-	return buffer;
-}
 
 
 /*!	The environment for a program the R5 world starts at path (a Renku
@@ -367,18 +349,3 @@ _start_thread(thread_func function, const char* name, void* data)
 
 
 //	#pragma mark - disks
-
-
-int
-r5_is_written_disk(int fd)
-{
-	static int (*realIoctl)(int, unsigned long, void*, size_t);
-	device_geometry geometry;
-	int mode = fcntl(fd, F_GETFL);
-	if (mode < 0 || (mode & O_ACCMODE) == O_RDONLY)
-		return 0;
-	if (realIoctl == NULL)
-		realIoctl = (int (*)(int, unsigned long, void*, size_t))
-			dlsym(RTLD_NEXT, "ioctl");
-	return realIoctl(fd, B_GET_GEOMETRY, &geometry, sizeof(geometry)) == 0;
-}

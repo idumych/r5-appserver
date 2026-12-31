@@ -197,7 +197,7 @@
 	S(160, _kread_query_,               4, FS  ) /* (fd, dirent* buf, size, count) */ \
 	S(161, _kfork_,                     0, KOBJ) /* (): refused, R5 programs don't fork here */ \
 	S(162, _kexec_image_,               3, KOBJ) /* (argc, argv, envp) */ \
-	S(163, _kwait_for_team_,            5, KOBJ) /* (pid, ?, int32*, int32*, int32*) from waitpid */ \
+	S(163, _kwait_for_team_,            5, KOBJ) /* (pid, flags, int32* team, int32* reason, int32* status) from waitpid */ \
 	S(164, clear_caches,                3, KOBJ) /* (address, length, flags) */ \
 	S(165, _kget_system_time_parms_,    2, KOBJ) /* (two pointers libroot's system_time() uses) */ \
 	S(166, real_time_clock_usecs,       0, KOBJ) /* () bigtime_t */ \
@@ -230,7 +230,7 @@
 	S(193, _kget_safemode_option_,      3, KOBJ) /* (name, buf, size_t* length) */ \
 	S(194, _get_team_usage_info,        4, KOBJ) /* (team, who, info, size) */ \
 	S(195, close_port,                  1, KOBJ) /* (port) */ \
-	S(196, _kload_image_etc_,           4, KOBJ) /* (argc, argv, envp, path?) */ \
+	S(196, _kload_image_etc_,           5, KOBJ) /* (argc, argv, envp, char* error, size_t size), libtracker */ \
 	S(197, _kgeneric_syscall_,          3, KOBJ) /* (op, buf, size) */ \
 	S(198, _kstrace_init_,              0, KOBJ) /* no callers */ \
 	S(199, _kgrant_,                    0, KOBJ) /* no callers */ \
