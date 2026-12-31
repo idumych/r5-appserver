@@ -1,11 +1,11 @@
 # Builds on 32-bit Renku (x86_gcc2h) with the default gcc 2.95.
 # SPDX-License-Identifier: MIT
 OUT = build
-all: $(OUT)/libr5shim.so $(OUT)/r5host.accelerant $(OUT)/r5host
+all: $(OUT)/libr5shim.so $(OUT)/r5host.accelerant $(OUT)/r5host $(OUT)/r5audio
 
-$(OUT)/libr5shim.so: shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/r5shim.h shim/stubs.inc
+$(OUT)/libr5shim.so: shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c shim/r5shim.h media/r5audio_shared.h shim/stubs.inc
 	@mkdir -p $(OUT)
-	gcc -O2 -Wall -shared -fPIC -o $@ shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c
+	gcc -O2 -Wall -shared -fPIC -o $@ shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c
 
 $(OUT)/r5host.accelerant: accelerant/r5host.c accelerant/r5host_shared.h
 	@mkdir -p $(OUT)
@@ -14,6 +14,10 @@ $(OUT)/r5host.accelerant: accelerant/r5host.c accelerant/r5host_shared.h
 $(OUT)/r5host: host/r5host.cpp accelerant/r5host_shared.h
 	@mkdir -p $(OUT)
 	g++ -O2 -Wall -o $@ host/r5host.cpp -lbe
+
+$(OUT)/r5audio: media/r5audio.cpp media/r5audio_shared.h
+	@mkdir -p $(OUT)
+	g++ -O2 -Wall -Wno-multichar -o $@ media/r5audio.cpp -lbe -lmedia
 
 clean:
 	rm -rf $(OUT)

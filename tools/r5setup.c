@@ -680,7 +680,16 @@ install_graphics(void)
 	if (fd < 0)
 		fail("cannot create %s: %s", path, strerror(errno));
 	close(fd);
-	step("installed r5host.accelerant and dev/graphics/r5host");
+	/* The R5 world's sound card (shim/media.c); R5 sees no other. */
+	snprintf(path, sizeof(path), "%s/dev/audio/multi/r5host", gRoot);
+	make_dirs(path);
+	strcat(path, "/1");
+	fd = open(path, O_WRONLY | O_CREAT, 0644);
+	if (fd < 0)
+		fail("cannot create %s: %s", path, strerror(errno));
+	close(fd);
+	step("installed r5host.accelerant, dev/graphics/r5host and "
+		"dev/audio/multi/r5host/1");
 }
 
 

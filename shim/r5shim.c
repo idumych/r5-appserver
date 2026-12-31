@@ -4,7 +4,7 @@
  *
  * r5shim: preloaded into BeOS R5 servers and apps running on Renku.
  * - Maps R5's file system layout onto an R5 tree (R5_ROOT, default /boot/r5):
- *   /boot/beos, /boot/home, /boot/apps, ... and /dev/graphics.
+ *   /boot/beos, /boot/home, /boot/apps, ... and /dev/graphics, /dev/audio.
  * - Answers find_directory() with R5's directories.
  * - Tells the app_server that the fake graphics device uses r5host.accelerant.
  * - Stubs R5 private calls Renku lacks (stubs.inc), logging each use.
@@ -57,6 +57,19 @@ r5_path(const char* path, char* buffer, size_t size)
 	if (strncmp(path, "/dev/graphics", 13) == 0
 		&& (path[13] == '\0' || path[13] == '/')) {
 		snprintf(buffer, size, "%s/dev/graphics%s", r5_root(), path + 13);
+		return buffer;
+	}
+	/* On R5, /system is /boot/beos/system (media_addon_server scans
+	   /system/add-ons/media); on Renku it would be Renku's. */
+	if (strncmp(path, "/system", 7) == 0
+		&& (path[7] == '\0' || path[7] == '/')) {
+		snprintf(buffer, size, "%s/beos%s", r5_root(), path);
+		return buffer;
+	}
+	/* R5's sound drivers see only the R5 world's device (media.c). */
+	if (strncmp(path, "/dev/audio", 10) == 0
+		&& (path[10] == '\0' || path[10] == '/')) {
+		snprintf(buffer, size, "%s/dev/audio%s", r5_root(), path + 10);
 		return buffer;
 	}
 	if (r5_unix_path(path, buffer, size) != NULL)
@@ -158,6 +171,8 @@ ioctl(int fd, unsigned long op, ...)
 		real = (int (*)(int, unsigned long, ...))next("ioctl");
 	{
 		int result;
+		if (r5_media_ioctl(fd, op, buffer, &result))
+			return result;
 		if (r5_convert_ioctl(fd, op, buffer, real, &result))
 			return result;
 	}
