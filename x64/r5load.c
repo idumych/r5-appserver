@@ -386,8 +386,9 @@ resolve(image* img, const char* name, int skipSelf, int* found,
 			return other->base + sym->st_value;
 		}
 	}
-	*found = 0;
-	return 0;
+	uint32_t kernel = r5_kernel_symbol(name);
+	*found = kernel != 0;
+	return kernel;
 }
 
 

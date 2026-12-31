@@ -65,5 +65,34 @@ r5_selftest32:
 	int	$0x25
 	ret
 r5_selftest32_end:
+
+/* What R5's kernel exported to libroot (its _KERNEL_ image): libroot's
+   memcpy and memset jump to these. Copied below 4 GB with the stubs. */
+	.globl r5_kernel32, r5_kernel32_end, r5_memcpy32, r5_memset32
+r5_kernel32:
+r5_memcpy32:				/* memcpy_internal(dst, src, n) */
+	pushl	%edi
+	pushl	%esi
+	movl	12(%esp), %edi
+	movl	16(%esp), %esi
+	movl	20(%esp), %ecx
+	movl	%edi, %eax
+	cld
+	rep movsb
+	popl	%esi
+	popl	%edi
+	ret
+r5_memset32:				/* memset_internal(dst, c, n) */
+	pushl	%edi
+	movl	8(%esp), %edi
+	movzbl	12(%esp), %eax
+	movl	16(%esp), %ecx
+	movl	%edi, %edx
+	cld
+	rep stosb
+	movl	%edx, %eax
+	popl	%edi
+	ret
+r5_kernel32_end:
 	.code64
 	.section .note.GNU-stack,"",@progbits

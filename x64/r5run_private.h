@@ -22,6 +22,11 @@ void r5_selftest(uint32_t count) __attribute__((noreturn));
 void r5_enter32(uint32_t eip, uint32_t esp, uint32_t fsSelector)
 	__attribute__((noreturn));
 extern const unsigned char r5_selftest32[], r5_selftest32_end[];
+extern const unsigned char r5_kernel32[], r5_kernel32_end[],
+	r5_memcpy32[], r5_memset32[];
+/*!	Address of a symbol R5's kernel image exported (memcpy_internal...),
+	or 0. */
+uint32_t r5_kernel_symbol(const char* name);
 
 int32_t r5_create_low_area(const char* name, uint32_t base, uint32_t size,
 	uint32_t protection, uint32_t* address);

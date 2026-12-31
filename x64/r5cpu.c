@@ -161,6 +161,7 @@ dispatch(ucontext_t* context)
 static uint32_t sTlsBase;
 static uint32_t sExitStub;
 static uint32_t sSelftest;
+static uint32_t sKernel32;
 static int32 sSlotLock;
 static uint8_t sSlotUsed[TLS_SLOTS];
 
@@ -617,6 +618,17 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 }
 
 
+uint32_t
+r5_kernel_symbol(const char* name)
+{
+	if (strcmp(name, "memcpy_internal") == 0)
+		return sKernel32 + (r5_memcpy32 - r5_kernel32);
+	if (strcmp(name, "memset_internal") == 0)
+		return sKernel32 + (r5_memset32 - r5_kernel32);
+	return 0;
+}
+
+
 /* setup ----------------------------------------------------------------- */
 
 int
@@ -645,6 +657,8 @@ r5_cpu_init(const char* program)
 	sExitStub = low;
 	sSelftest = low + 0x100;
 	memcpy(code + 0x100, r5_selftest32, r5_selftest32_end - r5_selftest32);
+	sKernel32 = low + 0x400;
+	memcpy(code + 0x400, r5_kernel32, r5_kernel32_end - r5_kernel32);
 
 	if (r5_create_low_area("r5run tls", 0x100000, TLS_SLOTS * TLS_BYTES,
 			B_READ_AREA | B_WRITE_AREA, &sTlsBase) < 0)
