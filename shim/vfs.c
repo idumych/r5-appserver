@@ -461,14 +461,32 @@ _krename_(int oldFD, const char* oldPath, int newFD, const char* newPath)
 }
 
 
-/*!	Note the order: the link's contents first. The contents are stored as
-	given (R5 paths), so R5 reads back what it wrote. */
+/*!	A link's contents are a Renku path, as the kernel follows them: an R5
+	link to /boot/home/x would lead to Renku's home. Reading a link maps
+	its contents back, so R5 reads what it wrote. */
+static ssize_t
+unmap_link(char* link, size_t length, char* buffer, size_t size)
+{
+	char unmapped[B_PATH_NAME_LENGTH];
+	const char* result;
+	link[length] = '\0';
+	result = r5_unmap_path(link, unmapped, sizeof(unmapped));
+	length = strlen(result);
+	if (length > size)
+		length = size;
+	memcpy(buffer, result, length);
+	return length;
+}
+
+
+/*!	Note the order: the link's contents first. */
 status_t
 _ksymlink_(const char* toPath, int fd, const char* path)
 {
-	char buffer[B_PATH_NAME_LENGTH];
+	char buffer[B_PATH_NAME_LENGTH], target[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
-	return _kern_create_symlink(fd, path, toPath, S_IRWXU | S_IRWXG | S_IRWXO);
+	return _kern_create_symlink(fd, path, r5_path(toPath, target,
+		sizeof(target)), S_IRWXU | S_IRWXG | S_IRWXO);
 }
 
 
@@ -476,14 +494,15 @@ _ksymlink_(const char* toPath, int fd, const char* path)
 ssize_t
 _kreadlink_(int fd, const char* path, char* buffer, size_t size)
 {
-	char pathBuffer[B_PATH_NAME_LENGTH];
-	size_t length = size;
+	char pathBuffer[B_PATH_NAME_LENGTH], link[B_PATH_NAME_LENGTH];
+	size_t length = sizeof(link) - 1;
 	status_t status;
 	path = map_at(&fd, path, pathBuffer, sizeof(pathBuffer));
-	status = _kern_read_link(fd, path, buffer, &length);
+	status = _kern_read_link(fd, path, link, &length);
 	if (status != B_OK)
 		return status;
-	return length < size ? length : size;
+	return unmap_link(link, length < sizeof(link) - 1 ? length
+		: sizeof(link) - 1, buffer, size);
 }
 
 
@@ -698,19 +717,24 @@ utime(const char* path, const struct utimbuf* times)
 ssize_t
 readlink(const char* path, char* target, size_t size)
 {
-	char buffer[B_PATH_NAME_LENGTH];
+	char buffer[B_PATH_NAME_LENGTH], link[B_PATH_NAME_LENGTH];
+	ssize_t length;
 	NEXT("readlink");
-	return ((ssize_t (*)(const char*, char*, size_t))sReal)(
-		r5_path(path, buffer, sizeof(buffer)), target, size);
+	length = ((ssize_t (*)(const char*, char*, size_t))sReal)(
+		r5_path(path, buffer, sizeof(buffer)), link, sizeof(link) - 1);
+	if (length < 0)
+		return length;
+	return unmap_link(link, length, target, size);
 }
 
 
-/*!	The link's contents stay as given, like _ksymlink_. */
+/*!	The link's contents are mapped, like _ksymlink_'s. */
 int
 symlink(const char* toPath, const char* path)
 {
-	char buffer[B_PATH_NAME_LENGTH];
+	char buffer[B_PATH_NAME_LENGTH], target[B_PATH_NAME_LENGTH];
 	NEXT("symlink");
-	return ((int (*)(const char*, const char*))sReal)(toPath,
+	return ((int (*)(const char*, const char*))sReal)(
+		r5_path(toPath, target, sizeof(target)),
 		r5_path(path, buffer, sizeof(buffer)));
 }

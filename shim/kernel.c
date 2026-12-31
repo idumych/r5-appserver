@@ -776,7 +776,7 @@ typedef status_t (*set_to_func)(void* path, const char* dir,
 static set_to_func sBPathSetTo;
 
 
-static const char*
+const char*
 r5_unmap_path(const char* path, char* buffer, size_t size)
 {
 	static const char* kNames[] = { "beos", "home", "apps", "preferences",
