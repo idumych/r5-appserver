@@ -374,3 +374,16 @@ From R5's Terminal, stty, sh and telnet binaries:
   erases; `stty -echoe` shows in `stty -a` and back; dragging the window bigger: `stty size`
   24 80 -> 38 114; telnet to sshd interactive and from a pipe.
 
+
+## Audit fixes: what R5 programs may touch (tested on r5as2 with crafted programs)
+- R5 path calls not wrapped went to Renku unmapped: rmdir("/boot/home/x") removed Renku's dir, creat()
+  wrote Renku's home. Now mapped: rmdir, remove, creat, freopen, link, mkfifo, mknod, dev_for_path
+  (a1c7efa). Still unmapped: mkstemp (1 binary), pathconf, and system/popen/exec[lv]p? (they run
+  Renku's /bin/sh with the shim preloaded; the shim's execve isn't used by Renku's libroot internally).
+- Renku's fopen/freopen don't go through the shim's open(): fopen(raw disk, "r+") was writable; now
+  reopened read-only (dba1c48, a1c7efa).
+- Links: contents are stored mapped (the kernel follows them as Renku paths), readlink maps back
+  (ab79251). Links made earlier still point at Renku paths.
+- suspend_thread, set_thread_priority, delete_port, delete_sem worked across teams on Renku; now
+  refused for Renku teams like kill (dba1c48). kill() on a thread id goes to send_signal, as R5's did.
+- r5setup --force only removes directories in a root that already holds R5 (ab142f6).
