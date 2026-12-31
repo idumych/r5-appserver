@@ -7,6 +7,10 @@
 # Logs go to $LOG (default /tmp/r5).
 # usage: run-r5.sh [program...]  runs only these R5 programs (paths relative
 #                                 to R5_ROOT, e.g. beos/system/servers/registrar)
+# A restart from R5 (_kshutdown_) runs this with R5's environment: r5host
+# and the tools here need Renku's.
+unset LD_PRELOAD LIBRARY_PATH ADDON_PATH
+PATH=/bin:/boot/system/bin
 R5_ROOT=${R5_ROOT:-/boot/r5}
 HERE=$(cd "$(dirname "$0")" && pwd)
 LOG=${LOG:-/tmp/r5}
@@ -36,12 +40,24 @@ waitfor() {
 	return 1
 }
 
+# R5's environment, from its beos/system/boot/SetupEnvironment. HOME is
+# mapped into R5_ROOT by the shim; paths that the runtime loader or exec use
+# are not mapped, so they name R5_ROOT's directories. Renku's libroot must
+# win over R5's copy in beos/system/lib, so an app's own %A/lib comes last.
+r5_environment() {
+	R=$R5_ROOT
+	export HOME=/boot/home SHELL=$R/beos/bin/sh USER=baron GROUP=users
+	export BE_HOST_CPU=x86 BUILDHOME=/boot/develop
+	export PATH=.:$R/home/config/bin:$R/beos/bin:$R/apps:$R/preferences:$R/beos/apps:$R/beos/preferences
+	export LIBRARY_PATH=$R/home/config/lib:$R/lib:/boot/system/lib:%A/lib
+	export ADDON_PATH=%A/add-ons:$R/home/config/add-ons:$R/beos/system/add-ons
+	export LD_PRELOAD=$R/lib/libr5shim.so
+}
+
 # launch PATH: starts an R5 program from R5_ROOT; its team id is in $team.
 launch() {
 	name=$(basename "$1")
-	(cd "$R5_ROOT" && LD_PRELOAD=$R5_ROOT/lib/libr5shim.so \
-		LIBRARY_PATH=$R5_ROOT/lib:/boot/system/lib \
-		exec "$R5_ROOT/$1") < /dev/null > "$LOG/$name.log" 2>&1 &
+	(cd "$R5_ROOT" && r5_environment && exec "$R5_ROOT/$1") < /dev/null > "$LOG/$name.log" 2>&1 &
 	team=$!
 	echo "run-r5: $name is team $team"
 }
@@ -57,8 +73,8 @@ if [ $# -gt 0 ]; then
 fi
 
 SERVERS=beos/system/servers
-launch $SERVERS/app_server;	app_server=$team
-waitfor picasso $team 30 || exit 1
+launch $SERVERS/app_server
+waitfor picasso $team 120 || exit 1
 launch $SERVERS/registrar
 waitfor _roster_thread_ $team 30 || exit 1
 # The app_server starts input_server once the registrar is up.

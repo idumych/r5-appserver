@@ -25,6 +25,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -128,6 +129,11 @@ _kapm_control_(uint32 op)
 }
 
 
+static status_t real_kill_team(team_id team);
+static status_t real_next_team_info(int32* cookie, team_info* info,
+	size_t size);
+
+
 static bool
 is_r5_team(team_id team)
 {
@@ -163,26 +169,43 @@ _kshutdown_(bool reboot)
 	const char* boot = getenv("R5_BOOT");
 	team_info info;
 	int32 cookie = 0;
+	pid_t child = -1;
+	int execed[2];
 
 	fprintf(stderr, "r5shim: R5 %s\n", reboot ? "restart" : "shutdown");
-	if (reboot && boot != NULL && fork() == 0) {
+	/* The child runs this shim until it execs, so it is waited for: a pipe
+	   that closes on exec tells when. */
+	if (reboot && boot != NULL && pipe(execed) == 0
+		&& (child = fork()) == 0) {
 		char command[B_PATH_NAME_LENGTH + 32];
 		int fd;
 		setsid();
-		for (fd = 3; fd < 256; fd++)
-			close(fd);
+		for (fd = 3; fd < 256; fd++) {
+			if (fd != execed[1])
+				close(fd);
+		}
+		fcntl(execed[1], F_SETFD, FD_CLOEXEC);
 		/* The new world must not inherit the old one's shim. */
 		unsetenv("LD_PRELOAD");
-		snprintf(command, sizeof(command), "sleep 3; exec '%s'", boot);
+		snprintf(command, sizeof(command), "sleep 3; exec /bin/sh '%s'", boot);
 		execl("/bin/sh", "sh", "-c", command, (char*)NULL);
 		_exit(1);
 	}
-
-	while (get_next_team_info(&cookie, &info) == B_OK) {
-		if (info.team != self && (is_r5_team(info.team) || is_r5_host(&info)))
-			kill_team(info.team);
+	if (child > 0) {
+		char c;
+		close(execed[1]);
+		while (read(execed[0], &c, 1) > 0)
+			;
+		close(execed[0]);
 	}
-	kill_team(self);
+
+	/* All teams, with r5host, not only those _get_next_team_info() shows. */
+	while (real_next_team_info(&cookie, &info, sizeof(info)) == B_OK) {
+		if (info.team != self && info.team != child
+			&& (is_r5_team(info.team) || is_r5_host(&info)))
+			real_kill_team(info.team);
+	}
+	real_kill_team(self);
 	for (;;)
 		snooze(1000000);
 	return B_ERROR;
@@ -290,4 +313,150 @@ create_area(const char* name, void** address, uint32 spec, size_t size,
 	}
 	return real(name, address, r5_address_spec(address, spec), size, lock,
 		protection);
+}
+
+
+/*	#pragma mark - volumes */
+
+
+/*!	R5's registrar unmounts every volume when the R5 world shuts down. The
+	volumes are Renku's, so the R5 world may neither unmount nor mount any.
+*/
+int
+unmount(const char* path)
+{
+	fprintf(stderr, "r5shim: not unmounting %s\n", path);
+	errno = B_NOT_ALLOWED;
+	return -1;
+}
+
+
+int
+mount(const char* filesystem, const char* where, const char* device,
+	ulong flags, void* parameters, size_t length)
+{
+	fprintf(stderr, "r5shim: not mounting %s at %s\n", device, where);
+	errno = B_NOT_ALLOWED;
+	return -1;
+}
+
+
+/*	#pragma mark - teams */
+
+
+/*!	R5's registrar kills every team left over at shutdown, and any R5 app
+	may kill or signal a team or thread by id. All teams on the machine are
+	visible to the R5 world, so only R5 teams (those running this shim) may
+	be killed or signalled from it.
+*/
+static bool
+may_kill_team(team_id team, const char* what)
+{
+	if (team == getpid() || is_r5_team(team))
+		return true;
+	fprintf(stderr, "r5shim: %s of Renku team %ld refused\n", what,
+		(long)team);
+	return false;
+}
+
+
+static bool
+may_kill_thread(thread_id thread, const char* what)
+{
+	thread_info info;
+	if (get_thread_info(thread, &info) != B_OK)
+		return true;
+	return may_kill_team(info.team, what);
+}
+
+
+static status_t
+real_kill_team(team_id team)
+{
+	static status_t (*real)(team_id);
+	if (real == NULL)
+		real = (status_t (*)(team_id))dlsym(RTLD_NEXT, "kill_team");
+	return real(team);
+}
+
+
+status_t
+kill_team(team_id team)
+{
+	if (!may_kill_team(team, "kill_team"))
+		return B_NOT_ALLOWED;
+	return real_kill_team(team);
+}
+
+
+status_t
+kill_thread(thread_id thread)
+{
+	static status_t (*real)(thread_id);
+	if (!may_kill_thread(thread, "kill_thread"))
+		return B_NOT_ALLOWED;
+	if (real == NULL)
+		real = (status_t (*)(thread_id))dlsym(RTLD_NEXT, "kill_thread");
+	return real(thread);
+}
+
+
+int
+send_signal(thread_id thread, unsigned int signal)
+{
+	static int (*real)(thread_id, unsigned int);
+	if (signal != 0 && !may_kill_thread(thread, "send_signal")) {
+		errno = EPERM;
+		return -1;
+	}
+	if (real == NULL)
+		real = (int (*)(thread_id, unsigned int))dlsym(RTLD_NEXT, "send_signal");
+	return real(thread, signal);
+}
+
+
+/*!	A pid of 0 or below means process groups, which include Renku's shell
+	that started the R5 world, so those signals are refused too.
+*/
+int
+kill(pid_t pid, int signal)
+{
+	static int (*real)(pid_t, int);
+	if (signal != 0 && (pid <= 0 ? pid != -getpid()
+			: !may_kill_team(pid, "kill"))) {
+		if (pid <= 0)
+			fprintf(stderr, "r5shim: kill(%ld) refused\n", (long)pid);
+		errno = EPERM;
+		return -1;
+	}
+	if (real == NULL)
+		real = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
+	return real(pid, signal);
+}
+
+
+/*!	The R5 world sees only its own teams: R5's registrar signals every team
+	it finds at shutdown until it is gone, and Renku's never go.
+*/
+static status_t
+real_next_team_info(int32* cookie, team_info* info, size_t size)
+{
+	static status_t (*real)(int32*, team_info*, size_t);
+	if (real == NULL) {
+		real = (status_t (*)(int32*, team_info*, size_t))
+			dlsym(RTLD_NEXT, "_get_next_team_info");
+	}
+	return real(cookie, info, size);
+}
+
+
+status_t
+_get_next_team_info(int32* cookie, team_info* info, size_t size)
+{
+	status_t status;
+	while ((status = real_next_team_info(cookie, info, size)) == B_OK) {
+		if (info->team == getpid() || is_r5_team(info->team))
+			break;
+	}
+	return status;
 }

@@ -531,9 +531,13 @@ _kstatfs_(dev_t device, int32* cookie, int fd, const char* path,
 				return status;
 			device = st.st_dev;
 		} else if (cookie != NULL) {
-			device = next_dev(cookie);
-			if (device < 0)
-				return device;
+			/* Renku's packagefs mounts (system, config) are no R5 volumes. */
+			do {
+				device = next_dev(cookie);
+				if (device < 0)
+					return device;
+			} while (fs_stat_dev(device, info) == B_OK
+				&& strcmp(info->fsh_name, "packagefs") == 0);
 		}
 	}
 	if (device < 0)

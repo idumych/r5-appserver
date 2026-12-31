@@ -19,6 +19,9 @@
  */
 
 #include <OS.h>
+#include <NodeMonitor.h>
+#include <TypeConstants.h>
+#include <fs_info.h>
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -142,6 +145,39 @@ add_fields(void* message, const uint8* buffer, int32 size)
 }
 
 
+/*!	Returns the first int32 named name in the KMessage, or -1. */
+static int32
+find_int32(const uint8* buffer, int32 size, const char* name)
+{
+	int32 offset = ALIGN4((int32)sizeof(kmessage_header));
+
+	while (offset + (int32)sizeof(kmessage_field) <= size) {
+		const kmessage_field* field = (const kmessage_field*)(buffer + offset);
+		if (field->fieldSize <= 0 || offset + field->fieldSize > size)
+			break;
+		if (field->type == B_INT32_TYPE && field->elementCount > 0
+			&& strcmp(field->name, name) == 0)
+			return *(const int32*)(buffer + offset + field->headerSize);
+		offset = ALIGN4(offset + field->fieldSize);
+	}
+	return -1;
+}
+
+
+/*!	Renku's packagefs mounts are no R5 volumes (see _kstatfs_). */
+static int
+is_packagefs_mount(const uint8* buffer, int32 size)
+{
+	fs_info info;
+	dev_t device;
+	if (find_int32(buffer, size, "opcode") != B_DEVICE_MOUNTED)
+		return 0;
+	device = find_int32(buffer, size, "new device");
+	return device >= 0 && fs_stat_dev(device, &info) == B_OK
+		&& strcmp(info.fsh_name, "packagefs") == 0;
+}
+
+
 static void
 forget_target(int32 token)
 {
@@ -172,6 +208,8 @@ forward(const uint8* buffer, ssize_t size)
 		to = sTargets[header->targetToken];
 	pthread_mutex_unlock(&sLock);
 	if (to.port < 0)
+		return;
+	if (is_packagefs_mount(buffer, header->size))
 		return;
 
 	sR5.ctor(message, header->what);
