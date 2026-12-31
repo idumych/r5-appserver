@@ -1,0 +1,5 @@
+# Be's binaries and anything copied from the BeOS CD never go in git.
+analysis/r5/
+analysis/renku/
+r5root/
+work/

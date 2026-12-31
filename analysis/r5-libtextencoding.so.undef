@@ -1,0 +1,4 @@
+__deregister_frame_info
+get_image_symbol
+memset
+__register_frame_info

@@ -1,0 +1,4 @@
+_kdprintf_
+_kgeneric_syscall_
+_kget_default_screen_info_
+_kmap_pages_
