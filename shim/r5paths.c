@@ -132,6 +132,9 @@ r5_path(const char* path, char* buffer, size_t size)
 		return r5_format_path(buffer, size, "%s/dev/audio%s", r5_root(),
 			path + 10);
 	}
+	/* R5's /tmp is a link to /boot/var/tmp; Renku's is in /boot/system. */
+	if (strncmp(path, "/tmp", 4) == 0 && (path[4] == '\0' || path[4] == '/'))
+		return r5_format_path(buffer, size, "%s/var%s", r5_root(), path);
 	if (r5_unix_path(path, buffer, size) != NULL)
 		return buffer;
 	if (strncmp(path, "/boot/", 6) == 0 && r5_renku_alias(path + 6) > 0) {

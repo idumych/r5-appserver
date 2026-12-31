@@ -547,6 +547,7 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 	ssize_t read;
 	size_t used = 0;
 	int32 done = 0;
+	struct stat rootSt;
 	int i;
 
 	if (count <= 0)
@@ -559,8 +560,13 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		free(buffer);
 		return read;
 	}
-	if (boot)
+	if (boot) {
 		find_top_nodes();
+		/* R5_ROOT itself, /boot/r5, isn't part of R5's world */
+		if (_kern_read_stat(-1, r5_root(), false, &rootSt, sizeof(rootSt))
+				!= B_OK)
+			rootSt.st_ino = -1;
+	}
 	at = buffer;
 	for (i = 0; i < read; i++) {
 		struct dirent* entry = (struct dirent*)at;
@@ -568,6 +574,11 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		int64 node = entry->d_ino;
 		size_t length;
 		int top;
+		if (boot && entry->d_dev == rootSt.st_dev
+			&& entry->d_ino == rootSt.st_ino) {
+			at += entry->d_reclen;
+			continue;
+		}
 		if (boot && (top = top_named(entry->d_name)) >= 0
 			&& sTopNodes[top].device >= 0) {
 			device = sTopNodes[top].device;
@@ -583,6 +594,8 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 		at += entry->d_reclen;
 	}
 	free(buffer);
+	if (done == 0 && read > 0)
+		return read_dir(fd, out, size, count, boot);
 
 	/* At the end, the R5 top directories Renku's /boot doesn't have. */
 	if (boot && read == 0) {
@@ -711,12 +724,70 @@ void r5sys__kclose_index_dir_(r5_call* call) { close_fd(call); }
 void r5sys__kclose_query_(r5_call* call) { close_fd(call); }
 
 
+/*	R5's pipe() opens "/pipe/<thread>-<time>" twice: with O_CREAT for the
+	read end, then O_WRONLY for the write end (R5's pipefs). Here the
+	first open makes a Renku pipe and keeps its write end for the second. */
+
+#define R5_PIPES	8
+
+static struct {
+	char	name[32];
+	int		writeFd;
+} sPipes[R5_PIPES];
+static int32 sPipeLock;
+
+
+static void
+lock_pipes(void)
+{
+	while (atomic_test_and_set(&sPipeLock, 1, 0) != 0)
+		snooze(100);
+}
+
+
+static int
+open_pipe(const char* name, int mode)
+{
+	int fds[2];
+	int i, fd = B_ENTRY_NOT_FOUND;
+	if (strlen(name) >= sizeof(sPipes[0].name))
+		return B_NAME_TOO_LONG;
+	lock_pipes();
+	for (i = 0; i < R5_PIPES; i++) {
+		if (sPipes[i].name[0] != '\0' && strcmp(sPipes[i].name, name) == 0) {
+			fd = sPipes[i].writeFd;
+			sPipes[i].name[0] = '\0';
+			break;
+		}
+	}
+	if (i == R5_PIPES && (mode & O_CREAT) != 0) {
+		for (i = 0; i < R5_PIPES && sPipes[i].name[0] != '\0'; i++)
+			;
+		if (i == R5_PIPES)
+			fd = B_NO_MORE_FDS;
+		else if (pipe(fds) != 0)
+			fd = errno;
+		else {
+			strcpy(sPipes[i].name, name);
+			sPipes[i].writeFd = fds[1];
+			fd = fds[0];
+		}
+	}
+	atomic_set(&sPipeLock, 0);
+	return fd;
+}
+
+
 void
 r5sys__kopen_(r5_call* call)
 {
 	char upBuffer[B_PATH_NAME_LENGTH];
 	int fd = SARG(0);
 	STRING(r5path, 1);
+	if (fd < 0 && strncmp(r5path, "/pipe/", 6) == 0) {
+		set_result(call, opened(open_pipe(r5path + 6, SARG(2)), NULL));
+		return;
+	}
 	const char* path = up_from_top(&fd, r5path, upBuffer, sizeof(upBuffer));
 	set_result(call, opened(_kopen_(fd, path, SARG(2), SARG(3), ARG(4)),
 		r5path));
