@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
-gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/vfs.c shim/notify.c
+gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/vfs.c shim/kernel.c shim/notify.c
 gcc -O2 -Wall -shared -fPIC -I/boot/system/develop/headers/os/add-ons/graphics -o build/r5host.accelerant accelerant/r5host.c
 g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp -lbe
 gcc -O2 -Wall -o build/r5shot host/r5shot.c
