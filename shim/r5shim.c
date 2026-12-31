@@ -293,6 +293,39 @@ load_add_on(const char* path)
 }
 
 
+/*!	R5 programs start R5 programs by R5 paths; the app_server launches
+	"/system/servers/input_server", which on Renku is Renku's own. On R5,
+	/system is /boot/beos/system.
+*/
+thread_id
+load_image(int32 argc, const char** argv, const char** env)
+{
+	static thread_id (*real)(int32, const char**, const char**);
+	char buffer[B_PATH_NAME_LENGTH];
+	const char* args[64];
+	thread_id thread;
+	int32 i;
+
+	if (real == NULL)
+		real = (thread_id (*)(int32, const char**, const char**))
+			next("load_image");
+	if (argc < 1 || argc > 63 || argv == NULL || argv[0] == NULL)
+		return real(argc, argv, env);
+
+	for (i = 0; i < argc; i++)
+		args[i] = argv[i];
+	args[argc] = NULL;
+	if (strncmp(argv[0], "/system/", 8) == 0) {
+		snprintf(buffer, sizeof(buffer), "%s/beos%s", r5_root(), argv[0]);
+		args[0] = buffer;
+	} else
+		args[0] = r5_path(argv[0], buffer, sizeof(buffer));
+	thread = real(argc, args, env);
+	trace("load_image %s -> %ld", args[0], (long)thread);
+	return thread;
+}
+
+
 //	#pragma mark - find_directory
 
 
