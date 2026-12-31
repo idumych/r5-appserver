@@ -25,6 +25,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "r5shim.h"
+
 
 #define R5_GET_ACCELERANT_SIGNATURE	0x206c
 #define R5_DEVICE_NAME				"r5host"
@@ -45,7 +47,7 @@ r5_root(void)
 
 
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
-static const char*
+const char*
 r5_path(const char* path, char* buffer, size_t size)
 {
 	int i;
