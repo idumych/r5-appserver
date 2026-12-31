@@ -10,7 +10,7 @@ g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp -lbe
 gcc -O2 -Wall -o build/r5shot host/r5shot.c
 gcc -O2 -Wall -o build/r5retag tools/r5retag.c
 gcc -O2 -Wall -o build/r5setup tools/r5setup.c
-# The input add-on runs in R5's input_server: link it against R5's libbe
-# (Renku's has versioned symbols R5's lacks); BInputServerDevice stays
-# undefined and comes from R5's input_server at load time.
-g++ -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers/os/add-ons/input_server -o build/r5host_input input/r5host_input.cpp "${R5_ROOT:-/boot/r5}/lib/libbe.so"
+# The input add-on runs in R5's input_server. It links against no libbe
+# (Renku's has versioned symbols R5's lacks): BMessage and
+# BInputServerDevice resolve from R5's libbe and input_server at load time.
+g++ -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers/os/add-ons/input_server -o build/r5host_input input/r5host_input.cpp
