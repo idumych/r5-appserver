@@ -16,4 +16,9 @@ const char* r5_path(const char* path, char* buffer, size_t size);
 void r5_notify_target(port_id port, int32 token, int create,
 	port_id* kernelPort, int32* kernelToken);
 
+/*!	Converts device ioctls whose structures differ on Renku (apps.c):
+	returns 1 with the result in *result, else 0. */
+int r5_convert_ioctl(int fd, unsigned long op, void* buffer,
+	int (*real)(int, unsigned long, ...), int* result);
+
 #endif	/* R5SHIM_H */

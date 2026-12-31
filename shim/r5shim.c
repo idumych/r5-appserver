@@ -154,6 +154,11 @@ ioctl(int fd, unsigned long op, ...)
 	}
 	if (real == NULL)
 		real = (int (*)(int, unsigned long, ...))next("ioctl");
+	{
+		int result;
+		if (r5_convert_ioctl(fd, op, buffer, real, &result))
+			return result;
+	}
 	return real(fd, op, buffer, length);
 }
 
