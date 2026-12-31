@@ -22,6 +22,16 @@ static const char* kSignature = "application/x-vnd.idumych-R5World";
 static const char* kHostSignature = "application/x-vnd.idumych-r5host";
 static const char* kTerminalSignature = "application/x-vnd.Haiku-Terminal";
 
+// The file r5setup installs that tells an up-to-date R5_ROOT: the shim on
+// 32-bit Renku; on 64-bit Renku (r5run, no shim) the accelerant.
+#ifdef __x86_64__
+static const char* kMarkBuild = "/build/r5host.accelerant";
+static const char* kMarkRoot = "/beos/system/add-ons/accelerants/r5host.accelerant";
+#else
+static const char* kMarkBuild = "/build/libr5shim.so";
+static const char* kMarkRoot = "/lib/libr5shim.so";
+#endif
+
 
 static bool
 Exists(const BString& dir, const char* sub)
@@ -66,7 +76,7 @@ private:
 			return;
 		}
 		if (!Exists(root, "/beos/system/servers/app_server.orig")
-			|| !Exists(root, "/lib/libr5shim.so")) {
+			|| !Exists(root, kMarkRoot)) {
 			NotSetUp(root);
 			return;
 		}
@@ -75,8 +85,8 @@ private:
 		// After an update of this package, bring R5_ROOT's copies of the
 		// shim and add-ons up to date first.
 		BString command;
-		command << "cmp -s '" << dir << "/build/libr5shim.so' '" << root
-			<< "/lib/libr5shim.so' || R5_ROOT='" << root << "' '" << dir
+		command << "cmp -s '" << dir << kMarkBuild << "' '" << root
+			<< kMarkRoot << "' || R5_ROOT='" << root << "' '" << dir
 			<< "/build/r5setup' > /tmp/r5/r5setup.log 2>&1";
 		system(command.String());
 
