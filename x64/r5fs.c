@@ -126,13 +126,22 @@ r5_notify_target(port_id port, int32 token, int create, port_id* kernelPort,
 }
 
 
-/*	Device emulation (x64/r5dev.c, host agent): ioctls it answers, and
-	which fds are which device. Until it is linked, nothing. */
+/*	Device emulation (x64/r5dev.c, host side): the ioctls and fcntls it
+	answers (the graphics device's accelerant, the sound card, ttys,
+	disks), and which fds are which device. Until it is linked, nothing. */
 __attribute__((weak)) int
 r5dev_ioctl(int fd, uint32_t op, uint32_t buffer, uint32_t length,
 	int32_t* result)
 {
 	(void)fd; (void)op; (void)buffer; (void)length; (void)result;
+	return 0;
+}
+
+
+__attribute__((weak)) int
+r5dev_fcntl(int fd, uint32_t op, uint32_t arg, int32_t* result)
+{
+	(void)fd; (void)op; (void)arg; (void)result;
 	return 0;
 }
 
@@ -210,9 +219,6 @@ _Static_assert(offsetof(struct dirent, d_name) == DIRENT_NAME, "dirent");
 #define R5_F_GETLK		0x0020
 #define R5_F_SETLK		0x0080
 #define R5_F_SETLKW		0x0100
-
-#define R5_GET_ACCELERANT_SIGNATURE	0x206c
-#define R5_ACCELERANT				"r5host.accelerant"
 
 #define R5_MAX_STRING	65536	/* a query can be long */
 #define FD_MAX			1024
@@ -377,11 +383,57 @@ top_named(const char* name)
 }
 
 
+/*!	An absolute path with ".." in it ("/boot/home/../renku-home"): R5's
+	parent of /boot/home is /boot, so going up from an R5 top directory
+	leads there, not to R5_ROOT. Returns the R5 path with those ".."
+	resolved in buffer (r5_path() maps the rest), or path. */
+static const char*
+absolute_up(const char* path, char* buffer, size_t size)
+{
+	char mapped[B_PATH_NAME_LENGTH];
+	const char* at = path;
+	size_t length = 0;
+	struct stat st;
+
+	if (strstr(path, "/..") == NULL)
+		return path;
+	buffer[0] = '\0';
+	while (*at != '\0') {
+		const char* end;
+		size_t componentLength;
+		while (*at == '/')
+			at++;
+		if (*at == '\0')
+			break;
+		end = strchr(at, '/');
+		componentLength = end != NULL ? (size_t)(end - at) : strlen(at);
+		if (componentLength == 2 && at[0] == '.' && at[1] == '.'
+			&& _kern_read_stat(-1, r5_path(length > 0 ? buffer : "/", mapped,
+					sizeof(mapped)), false, &st, sizeof(st)) == B_OK
+			&& top_index(st.st_dev, st.st_ino) >= 0) {
+			length = strlcpy(buffer, "/boot", size);
+		} else {
+			if (length + 1 + componentLength >= size)
+				return path;
+			buffer[length++] = '/';
+			memcpy(buffer + length, at, componentLength);
+			length += componentLength;
+			buffer[length] = '\0';
+		}
+		at += componentLength;
+	}
+	if (length == 0)
+		strlcpy(buffer, "/", size);
+	return buffer;
+}
+
+
 /*!	A path that starts with ".." components ("..", "./../..", "../../x",
 	as R5's getcwd() makes them), relative to fd or the cwd: going up from
 	R5_ROOT/home leads to /boot, and from /boot an R5 name (home, beos,
 	renku-home, ...) leads to R5's. Then the absolute path in buffer, with
-	*fd -1 (r5_path() maps it). Other paths are left alone. */
+	*fd -1 (r5_path() maps it). Absolute paths: absolute_up(). Other paths
+	are left alone. */
 static const char*
 up_from_top(int* fd, const char* path, char* buffer, size_t size)
 {
@@ -392,6 +444,8 @@ up_from_top(int* fd, const char* path, char* buffer, size_t size)
 
 	if (path == NULL)
 		return path;
+	if (path[0] == '/')
+		return absolute_up(path, buffer, size);
 	rest = path;
 	while (rest[0] == '.' && rest[1] == '/')
 		rest += 2;
@@ -618,40 +672,8 @@ void r5sys__krewind_index_dir_(r5_call* call) { rewind_dir(call); }
 //	#pragma mark - opening and closing
 
 
-static int sGraphicsFDs[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-
-
-static int
-is_graphics(int fd)
-{
-	int i;
-	for (i = 0; i < 8; i++) {
-		if (fd >= 0 && sGraphicsFDs[i] == fd)
-			return 1;
-	}
-	return 0;
-}
-
-
-static void
-set_graphics(int fd, int graphics)
-{
-	int i;
-	for (i = 0; i < 8; i++) {
-		if (sGraphicsFDs[i] == fd)
-			sGraphicsFDs[i] = -1;
-	}
-	for (i = 0; graphics && fd >= 0 && i < 8; i++) {
-		if (sGraphicsFDs[i] < 0) {
-			sGraphicsFDs[i] = fd;
-			return;
-		}
-	}
-}
-
-
-/*!	A new fd: notes whether it is /boot (for reading it) or a graphics
-	device (the app_server asks it for its accelerant). */
+/*!	A new fd: notes whether it is /boot (for reading it), and tells the
+	device emulation. */
 static int
 opened(int fd, const char* path)
 {
@@ -664,7 +686,6 @@ opened(int fd, const char* path)
 				== B_OK
 			&& S_ISDIR(st.st_mode) && r5_is_boot_root(st.st_dev, st.st_ino);
 	}
-	set_graphics(fd, path != NULL && strncmp(path, "/dev/graphics/", 14) == 0);
 	r5dev_opened(fd, path);
 	return fd;
 }
@@ -677,7 +698,6 @@ close_fd(r5_call* call)
 	status_t status = _kclose_(fd);
 	if (status == B_OK) {
 		forget_fd(fd);
-		set_graphics(fd, 0);
 		r5dev_closed(fd);
 	}
 	set_result(call, status);
@@ -734,8 +754,11 @@ r5sys__kopen_vn_(r5_call* call)
 void
 r5sys__kopen_attr_dir_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	STRING(path, 1);
-	set_result(call, opened(_kopen_attr_dir_(SARG(0), path, ARG(2)), NULL));
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, opened(_kopen_attr_dir_(fd, path, ARG(2)), NULL));
 }
 
 
@@ -769,7 +792,6 @@ duplicated(int fd, int result)
 	r5_set_protected_fd(result, r5_protected_fd(fd));
 	if (fd >= 0 && fd < FD_MAX && result < FD_MAX)
 		sBootDir[result] = sBootDir[fd];
-	set_graphics(result, is_graphics(fd));
 }
 
 
@@ -890,12 +912,6 @@ r5sys__kioctl_(r5_call* call)
 		set_result(call, B_BAD_ADDRESS);
 		return;
 	}
-	if (op == R5_GET_ACCELERANT_SIGNATURE && is_graphics(fd)) {
-		BUFFER(buffer, 2, sizeof(R5_ACCELERANT), 1);
-		strcpy((char*)buffer, R5_ACCELERANT);
-		set_result(call, B_OK);
-		return;
-	}
 	set_result(call, _kern_ioctl(fd, op, r5_ptr(ARG(2)), ARG(3)));
 }
 
@@ -906,8 +922,13 @@ void
 r5sys__kfcntl_(r5_call* call)
 {
 	int fd = SARG(0), op = SARG(1);
+	int32 devResult;
 	int result;
 
+	if (r5dev_fcntl(fd, ARG(1), ARG(2), &devResult)) {
+		set_result(call, devResult);
+		return;
+	}
 	if (op == R5_F_GETLK || op == R5_F_SETLK || op == R5_F_SETLKW) {
 		struct flock lock;
 		r5_flock* r5;
@@ -949,52 +970,75 @@ void r5sys__kunlock_node_(r5_call* call) { set_result(call, _kern_unlock_node(SA
 void
 r5sys__kmkdir_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	STRING(path, 1);
-	set_result(call, _kmkdir_(SARG(0), path, SARG(2)));
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _kmkdir_(fd, path, SARG(2)));
 }
 
 
 void
 r5sys__krmdir_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	STRING(path, 1);
-	set_result(call, _krmdir_(SARG(0), path));
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _krmdir_(fd, path));
 }
 
 
 void
 r5sys__kunlink_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	STRING(path, 1);
-	set_result(call, _kunlink_(SARG(0), path));
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _kunlink_(fd, path));
 }
 
 
 void
 r5sys__krename_(r5_call* call)
 {
+	char upBuffer1[B_PATH_NAME_LENGTH], upBuffer2[B_PATH_NAME_LENGTH];
+	int oldFD = SARG(0), newFD = SARG(2);
 	STRING(oldPath, 1);
 	STRING(newPath, 3);
-	set_result(call, _krename_(SARG(0), oldPath, SARG(2), newPath));
+	oldPath = up_from_top(&oldFD, oldPath, upBuffer1, sizeof(upBuffer1));
+	newPath = up_from_top(&newFD, newPath, upBuffer2, sizeof(upBuffer2));
+	set_result(call, _krename_(oldFD, oldPath, newFD, newPath));
 }
 
 
 void
 r5sys__ksymlink_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(1);
 	STRING(toPath, 0);
 	STRING(path, 2);
-	set_result(call, _ksymlink_(toPath, SARG(1), path));
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _ksymlink_(toPath, fd, path));
 }
 
 
 void
 r5sys__kreadlink_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	size_t size = ARG(3);
 	STRING(path, 1);
 	BUFFER(buffer, 2, size, 1);
-	set_result(call, _kreadlink_(SARG(0), path, (char*)buffer, size));
+	if (buffer == NULL) {
+		set_result(call, B_BAD_VALUE);
+		return;
+	}
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _kreadlink_(fd, path, (char*)buffer, size));
 }
 
 
@@ -1004,8 +1048,11 @@ r5sys__klink_(r5_call* call)
 {
 	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
 	int fd = SARG(0), toFD = SARG(2);
+	char upBuffer1[B_PATH_NAME_LENGTH], upBuffer2[B_PATH_NAME_LENGTH];
 	STRING(oldPath, 1);
 	STRING(newPath, 3);
+	oldPath = up_from_top(&fd, oldPath, upBuffer1, sizeof(upBuffer1));
+	newPath = up_from_top(&toFD, newPath, upBuffer2, sizeof(upBuffer2));
 	oldPath = r5_map_at(&fd, oldPath, buffer1, sizeof(buffer1));
 	newPath = r5_map_at(&toFD, newPath, buffer2, sizeof(buffer2));
 	if (r5_protected_entry(toFD, newPath)) {
@@ -1035,13 +1082,16 @@ r5sys__krstat_(r5_call* call)
 void
 r5sys__kwstat_(r5_call* call)
 {
+	char upBuffer[B_PATH_NAME_LENGTH];
+	int fd = SARG(0);
 	STRING(path, 1);
 	BUFFER(stat, 2, sizeof(r5_stat), 0);
 	if (stat == NULL) {
 		set_result(call, B_BAD_VALUE);
 		return;
 	}
-	set_result(call, _kwstat_(SARG(0), path, (const r5_stat*)stat, SARG(3),
+	path = up_from_top(&fd, path, upBuffer, sizeof(upBuffer));
+	set_result(call, _kwstat_(fd, path, (const r5_stat*)stat, SARG(3),
 		ARG(4)));
 }
 
