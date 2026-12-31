@@ -1,10 +1,3 @@
-/* SPDX-License-Identifier: MIT */
-/* Stubs for BeOS R5 private libroot calls that Renku does not export: log and fail. */
-#include <stdio.h>
-#include <OS.h>
-
-#define STUB(name) long name(void) { fprintf(stderr, "r5shim: %s\n", #name); return B_ERROR; }
-
 STUB(_kapm_control_)
 STUB(_kclose_)
 STUB(_kclose_attr_dir_)

@@ -1,0 +1,300 @@
+/*
+ * Copyright 2026, Ian Dumych.
+ * SPDX-License-Identifier: MIT
+ *
+ * r5host.accelerant: a display for the BeOS R5 app_server running on Renku.
+ * The frame buffer is a shared area that r5host, a native Renku app, creates
+ * and shows in a window. No hardware, no acceleration: the app_server draws
+ * everything itself, including the cursor.
+ */
+
+#include <Accelerant.h>
+#include <OS.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include "r5host_shared.h"
+
+
+static area_id sArea = -1;
+static r5host_shared* sShared;
+static engine_token sEngine = { 1, B_2D_ACCELERATION, NULL };
+static display_mode sMode;
+
+
+static void
+make_mode(display_mode* mode, uint32 width, uint32 height)
+{
+	memset(mode, 0, sizeof(*mode));
+	mode->timing.pixel_clock = width * height * 60 / 1000;
+	mode->timing.h_display = width;
+	mode->timing.h_sync_start = width + 8;
+	mode->timing.h_sync_end = width + 16;
+	mode->timing.h_total = width + 24;
+	mode->timing.v_display = height;
+	mode->timing.v_sync_start = height + 1;
+	mode->timing.v_sync_end = height + 2;
+	mode->timing.v_total = height + 3;
+	mode->space = B_RGB32;
+	mode->virtual_width = width;
+	mode->virtual_height = height;
+	mode->flags = B_PARALLEL_ACCESS;
+}
+
+
+static status_t
+attach(void)
+{
+	area_id source = find_area(R5HOST_AREA_NAME);
+	void* address;
+	if (source < 0) {
+		fprintf(stderr, "r5host.accelerant: start r5host first\n");
+		return source;
+	}
+	sArea = clone_area("r5host framebuffer clone", &address, B_ANY_ADDRESS,
+		B_READ_AREA | B_WRITE_AREA, source);
+	if (sArea < 0)
+		return sArea;
+	sShared = (r5host_shared*)address;
+	if (sShared->magic != R5HOST_MAGIC)
+		return B_BAD_DATA;
+	make_mode(&sMode, sShared->width, sShared->height);
+	return B_OK;
+}
+
+
+static status_t
+r5h_init_accelerant(int fd)
+{
+	return attach();
+}
+
+
+static ssize_t
+r5h_accelerant_clone_info_size(void)
+{
+	return B_OS_NAME_LENGTH;
+}
+
+
+static void
+r5h_get_accelerant_clone_info(void* data)
+{
+	strlcpy((char*)data, R5HOST_AREA_NAME, B_OS_NAME_LENGTH);
+}
+
+
+static status_t
+r5h_clone_accelerant(void* data)
+{
+	return attach();
+}
+
+
+static void
+r5h_uninit_accelerant(void)
+{
+	if (sArea >= 0)
+		delete_area(sArea);
+	sArea = -1;
+	sShared = NULL;
+}
+
+
+static status_t
+r5h_get_accelerant_device_info(accelerant_device_info* info)
+{
+	memset(info, 0, sizeof(*info));
+	info->version = B_ACCELERANT_VERSION;
+	strlcpy(info->name, "Renku window", sizeof(info->name));
+	strlcpy(info->chipset, "r5host", sizeof(info->chipset));
+	strlcpy(info->serial_no, "0", sizeof(info->serial_no));
+	info->memory = sShared != NULL ? sShared->size : 0;
+	info->dac_speed = 0;
+	return B_OK;
+}
+
+
+static uint32
+r5h_accelerant_mode_count(void)
+{
+	return 1;
+}
+
+
+static status_t
+r5h_get_mode_list(display_mode* modes)
+{
+	modes[0] = sMode;
+	return B_OK;
+}
+
+
+static status_t
+r5h_propose_display_mode(display_mode* target, const display_mode* low,
+	const display_mode* high)
+{
+	*target = sMode;
+	return B_OK;
+}
+
+
+static status_t
+r5h_set_display_mode(display_mode* mode)
+{
+	if (mode->virtual_width != sMode.virtual_width
+		|| mode->virtual_height != sMode.virtual_height
+		|| mode->space != B_RGB32)
+		return B_BAD_VALUE;
+	return B_OK;
+}
+
+
+static status_t
+r5h_get_display_mode(display_mode* mode)
+{
+	*mode = sMode;
+	return B_OK;
+}
+
+
+static status_t
+r5h_get_frame_buffer_config(frame_buffer_config* config)
+{
+	if (sShared == NULL)
+		return B_NO_INIT;
+	config->frame_buffer = (uint8*)sShared + sShared->offset;
+	config->frame_buffer_dma = NULL;
+	config->bytes_per_row = sShared->bytes_per_row;
+	return B_OK;
+}
+
+
+static status_t
+r5h_get_pixel_clock_limits(display_mode* mode, uint32* low, uint32* high)
+{
+	*low = *high = sMode.timing.pixel_clock;
+	return B_OK;
+}
+
+
+static status_t
+r5h_move_display(uint16 x, uint16 y)
+{
+	return x == 0 && y == 0 ? B_OK : B_BAD_VALUE;
+}
+
+
+static void
+r5h_set_indexed_colors(uint count, uint8 first, uint8* colors, uint32 flags)
+{
+}
+
+
+static uint32
+r5h_dpms_capabilities(void)
+{
+	return B_DPMS_ON;
+}
+
+
+static uint32
+r5h_dpms_mode(void)
+{
+	return B_DPMS_ON;
+}
+
+
+static status_t
+r5h_set_dpms_mode(uint32 mode)
+{
+	return B_OK;
+}
+
+
+static uint32
+r5h_accelerant_engine_count(void)
+{
+	return 1;
+}
+
+
+static status_t
+r5h_acquire_engine(uint32 capabilities, uint32 maxWait, sync_token* st,
+	engine_token** et)
+{
+	*et = &sEngine;
+	if (st != NULL) {
+		st->counter = 0;
+		st->engine_id = sEngine.engine_id;
+	}
+	return B_OK;
+}
+
+
+static status_t
+r5h_release_engine(engine_token* et, sync_token* st)
+{
+	if (st != NULL) {
+		st->counter = 0;
+		st->engine_id = et->engine_id;
+	}
+	return B_OK;
+}
+
+
+static void
+r5h_wait_engine_idle(void)
+{
+}
+
+
+static status_t
+r5h_get_sync_token(engine_token* et, sync_token* st)
+{
+	st->counter = 0;
+	st->engine_id = et->engine_id;
+	return B_OK;
+}
+
+
+static status_t
+r5h_sync_to_token(sync_token* st)
+{
+	return B_OK;
+}
+
+
+void*
+get_accelerant_hook(uint32 feature, void* data)
+{
+	switch (feature) {
+		case B_INIT_ACCELERANT:				return (void*)r5h_init_accelerant;
+		case B_ACCELERANT_CLONE_INFO_SIZE:	return (void*)r5h_accelerant_clone_info_size;
+		case B_GET_ACCELERANT_CLONE_INFO:	return (void*)r5h_get_accelerant_clone_info;
+		case B_CLONE_ACCELERANT:			return (void*)r5h_clone_accelerant;
+		case B_UNINIT_ACCELERANT:			return (void*)r5h_uninit_accelerant;
+		case B_GET_ACCELERANT_DEVICE_INFO:	return (void*)r5h_get_accelerant_device_info;
+		case B_ACCELERANT_MODE_COUNT:		return (void*)r5h_accelerant_mode_count;
+		case B_GET_MODE_LIST:				return (void*)r5h_get_mode_list;
+		case B_PROPOSE_DISPLAY_MODE:		return (void*)r5h_propose_display_mode;
+		case B_SET_DISPLAY_MODE:			return (void*)r5h_set_display_mode;
+		case B_GET_DISPLAY_MODE:			return (void*)r5h_get_display_mode;
+		case B_GET_FRAME_BUFFER_CONFIG:		return (void*)r5h_get_frame_buffer_config;
+		case B_GET_PIXEL_CLOCK_LIMITS:		return (void*)r5h_get_pixel_clock_limits;
+		case B_MOVE_DISPLAY:				return (void*)r5h_move_display;
+		case B_SET_INDEXED_COLORS:			return (void*)r5h_set_indexed_colors;
+		case B_DPMS_CAPABILITIES:			return (void*)r5h_dpms_capabilities;
+		case B_DPMS_MODE:					return (void*)r5h_dpms_mode;
+		case B_SET_DPMS_MODE:				return (void*)r5h_set_dpms_mode;
+		case B_ACCELERANT_ENGINE_COUNT:		return (void*)r5h_accelerant_engine_count;
+		case B_ACQUIRE_ENGINE:				return (void*)r5h_acquire_engine;
+		case B_RELEASE_ENGINE:				return (void*)r5h_release_engine;
+		case B_WAIT_ENGINE_IDLE:			return (void*)r5h_wait_engine_idle;
+		case B_GET_SYNC_TOKEN:				return (void*)r5h_get_sync_token;
+		case B_SYNC_TO_TOKEN:				return (void*)r5h_sync_to_token;
+	}
+	fprintf(stderr, "r5host.accelerant: no hook %#lx\n", (unsigned long)feature);
+	return NULL;
+}
