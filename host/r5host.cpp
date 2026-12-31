@@ -40,7 +40,10 @@ public:
 		: BView(frame, "screen", B_FOLLOW_ALL, B_WILL_DRAW),
 		fShared(shared),
 		fBitmap(NULL),
-		fChanged(false)
+		fChanged(false),
+		fShadow(NULL),
+		fSpace(B_RGB32),
+		fPaletteSerial(0)
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 	}
@@ -58,6 +61,14 @@ public:
 			delete fBitmap;
 			fBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
 		}
+		uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
+		uint32 paletteSerial = fShared->palette_serial;
+		bool redraw = !same || space != fSpace
+			|| (space == B_CMAP8 && paletteSerial != fPaletteSerial);
+		fSpace = space;
+		fPaletteSerial = paletteSerial;
+		if (space != B_RGB32)
+			return RefreshConverted(width, height, redraw) && same;
 		// Copy and redraw only the rows that changed: when R5 is idle,
 		// neither r5host nor Renku's app_server does any work.
 		const uint8* source = (const uint8*)fShared + fShared->offset;
@@ -77,6 +88,68 @@ public:
 		if (fChanged)
 			Invalidate(BRect(0, first, width - 1, last));
 		return same;
+	}
+
+	/*!	15, 16 and 8 bit modes (BWindowScreen games): rows are compared
+		with a copy of R5's last frame, and the changed ones converted. */
+	bool RefreshConverted(uint32 width, uint32 height, bool redraw)
+	{
+		uint32 rowBytes = fShared->bytes_per_row;
+		if (fShadow == NULL)
+			fShadow = (uint8*)malloc(fShared->size);
+		if (fShadow == NULL)
+			return false;
+		uint32 used = fSpace == B_CMAP8 ? width : width * 2;
+		used = (used + 15) & ~15;
+		const uint8* source = (const uint8*)fShared + fShared->offset;
+		int32 first = -1, last = -1;
+		for (uint32 y = 0; y < height; y++) {
+			const uint8* from = source + y * rowBytes;
+			uint8* shadow = fShadow + y * rowBytes;
+			if (!redraw && SameRow((const uint32*)from,
+					(const uint32*)shadow, used / 4))
+				continue;
+			memcpy(shadow, from, used);
+			ConvertRow(shadow, (uint32*)((uint8*)fBitmap->Bits()
+				+ y * fBitmap->BytesPerRow()), width);
+			if (first < 0)
+				first = y;
+			last = y;
+		}
+		fChanged = first >= 0;
+		if (fChanged)
+			Invalidate(BRect(0, first, width - 1, last));
+		return true;
+	}
+
+	void ConvertRow(const uint8* from, uint32* to, uint32 width)
+	{
+		if (fSpace == B_CMAP8) {
+			const uint8* palette = fShared->palette;
+			for (uint32 x = 0; x < width; x++) {
+				const uint8* c = palette + from[x] * 3;
+				to[x] = 0xff000000 | (c[0] << 16) | (c[1] << 8) | c[2];
+			}
+			return;
+		}
+		const uint16* pixels = (const uint16*)from;
+		for (uint32 x = 0; x < width; x++) {
+			uint32 p = pixels[x], r, g, b;
+			if (fSpace == B_RGB16) {
+				r = (p >> 11) & 31;
+				g = (p >> 5) & 63;
+				b = p & 31;
+				g = (g << 2) | (g >> 4);
+			} else {
+				r = (p >> 10) & 31;
+				g = (p >> 5) & 31;
+				b = p & 31;
+				g = (g << 3) | (g >> 2);
+			}
+			r = (r << 3) | (r >> 2);
+			b = (b << 3) | (b >> 2);
+			to[x] = 0xff000000 | (r << 16) | (g << 8) | b;
+		}
 	}
 
 	//!	Faster than Renku's memcmp, which goes byte by byte.
@@ -102,6 +175,9 @@ private:
 	r5host_shared*	fShared;
 	BBitmap*		fBitmap;
 	bool			fChanged;
+	uint8*			fShadow;
+	uint32			fSpace;
+	uint32			fPaletteSerial;
 };
 
 
@@ -175,7 +251,8 @@ public:
 			B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
 				| B_QUIT_ON_WINDOW_CLOSE),
 		fIdle(0),
-		fTick(0)
+		fTick(0),
+		fCursorSerial(0)
 	{
 		fView = new ScreenView(Bounds(), shared);
 		AddChild(fView);
@@ -240,6 +317,7 @@ public:
 			return;
 		}
 		if (message->what == kRefresh) {
+			UpdateCursor();
 			// After a second without changes or input, look 8 times a
 			// second instead of 30.
 			if (fIdle > 30 && (++fTick & 3) != 0)
@@ -253,6 +331,34 @@ public:
 			}
 		} else
 			BWindow::MessageReceived(message);
+	}
+
+	/*!	R5's hardware cursor (r5host.accelerant) as the Renku pointer over the
+		view. AND/XOR masks as R5's app_server sends them: 0/0 white, 0/1
+		black, 1/0 transparent, 1/1 inverted (shown black). */
+	void UpdateCursor()
+	{
+		const r5host_shared* shared = fView->Shared();
+		uint32 serial = shared->cursor_serial;
+		if (serial == fCursorSerial)
+			return;
+		fCursorSerial = serial;
+		uint8 data[68];
+		memset(data, 0, sizeof(data));
+		data[0] = 16;
+		data[1] = 1;
+		if (shared->cursor_visible) {
+			data[2] = shared->cursor_hot_y;
+			data[3] = shared->cursor_hot_x;
+			for (int i = 0; i < 32; i++) {
+				uint8 andBits = shared->cursor_and[i];
+				uint8 xorBits = shared->cursor_xor[i];
+				data[4 + i] = xorBits;
+				data[36 + i] = ~andBits | xorBits;
+			}
+		}
+		BCursor cursor(data);
+		fView->SetViewCursor(&cursor);
 	}
 
 	//!	Renku's clipboard changed: send its text to R5, unless it came from R5.
@@ -296,6 +402,7 @@ private:
 	ScreenView*	fView;
 	int32		fIdle;
 	uint32		fTick;
+	uint32		fCursorSerial;
 };
 
 
@@ -439,6 +546,7 @@ main()
 	shared->bytes_per_row = bytesPerRow;
 	shared->offset = offset;
 	shared->size = bytesPerRow * kMaxHeight;
+	shared->space = B_RGB32;
 	shared->magic = R5HOST_MAGIC;
 
 	HostWindow* window = new HostWindow(shared);

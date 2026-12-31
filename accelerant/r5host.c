@@ -26,11 +26,15 @@ static engine_token sEngine = { 1, B_2D_ACCELERATION, NULL };
 static const uint32 kModes[][2] = {
 	{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 }
 };
-#define MODE_COUNT	(sizeof(kModes) / sizeof(kModes[0]))
+#define SIZE_COUNT	(sizeof(kModes) / sizeof(kModes[0]))
+/* Each size in each of these spaces (games use 8 bits); r5host converts. */
+static const uint32 kSpaces[] = { B_RGB32, B_RGB16, B_RGB15, B_CMAP8 };
+#define SPACE_COUNT	(sizeof(kSpaces) / sizeof(kSpaces[0]))
+#define MODE_COUNT	(SIZE_COUNT * SPACE_COUNT)
 
 
 static void
-make_mode(display_mode* mode, uint32 width, uint32 height)
+make_mode(display_mode* mode, uint32 width, uint32 height, uint32 space)
 {
 	memset(mode, 0, sizeof(*mode));
 	mode->timing.pixel_clock = width * height * 60 / 1000;
@@ -42,10 +46,10 @@ make_mode(display_mode* mode, uint32 width, uint32 height)
 	mode->timing.v_sync_start = height + 1;
 	mode->timing.v_sync_end = height + 2;
 	mode->timing.v_total = height + 3;
-	mode->space = B_RGB32;
+	mode->space = space;
 	mode->virtual_width = width;
 	mode->virtual_height = height;
-	mode->flags = B_PARALLEL_ACCESS;
+	mode->flags = B_PARALLEL_ACCESS | B_HARDWARE_CURSOR;
 }
 
 
@@ -54,9 +58,19 @@ attach(void)
 {
 	area_id source = find_area(R5HOST_AREA_NAME);
 	void* address;
+	area_info info;
 	if (source < 0) {
 		fprintf(stderr, "r5host.accelerant: start r5host first\n");
 		return source;
+	}
+	/* libr5shim maps the frame buffer at R5HOST_FB_BASE in every R5 team;
+	   use that mapping, so frame buffer pointers are the same everywhere. */
+	if (get_area_info(area_for(R5HOST_FB_BASE), &info) == B_OK
+		&& info.address == R5HOST_FB_BASE
+		&& strcmp(info.name, R5HOST_FB_CLONE) == 0) {
+		sArea = -1;
+		sShared = (r5host_shared*)info.address;
+		return sShared->magic == R5HOST_MAGIC ? B_OK : B_BAD_DATA;
 	}
 	sArea = clone_area("r5host framebuffer clone", &address, B_ANY_ADDRESS,
 		B_READ_AREA | B_WRITE_AREA, source);
@@ -126,11 +140,23 @@ static int
 find_mode(uint32 width, uint32 height)
 {
 	unsigned i;
-	for (i = 0; i < MODE_COUNT; i++) {
+	for (i = 0; i < SIZE_COUNT; i++) {
 		if (kModes[i][0] == width && kModes[i][1] == height)
 			return i;
 	}
 	return -1;
+}
+
+
+static bool
+known_space(uint32 space)
+{
+	unsigned i;
+	for (i = 0; i < SPACE_COUNT; i++) {
+		if (kSpaces[i] == space)
+			return true;
+	}
+	return false;
 }
 
 
@@ -145,8 +171,10 @@ static status_t
 r5h_get_mode_list(display_mode* modes)
 {
 	unsigned i;
-	for (i = 0; i < MODE_COUNT; i++)
-		make_mode(&modes[i], kModes[i][0], kModes[i][1]);
+	for (i = 0; i < MODE_COUNT; i++) {
+		make_mode(&modes[i], kModes[i % SIZE_COUNT][0],
+			kModes[i % SIZE_COUNT][1], kSpaces[i / SIZE_COUNT]);
+	}
 	return B_OK;
 }
 
@@ -158,9 +186,11 @@ r5h_propose_display_mode(display_mode* target, const display_mode* low,
 	fprintf(stderr, "r5host.accelerant: propose %ux%u space %#lx\n",
 		target->virtual_width, target->virtual_height,
 		(unsigned long)target->space);
-	if (find_mode(target->virtual_width, target->virtual_height) < 0)
+	if (find_mode(target->virtual_width, target->virtual_height) < 0
+		|| !known_space(target->space))
 		return B_BAD_VALUE;
-	make_mode(target, target->virtual_width, target->virtual_height);
+	make_mode(target, target->virtual_width, target->virtual_height,
+		target->space);
 	return B_OK;
 }
 
@@ -174,9 +204,10 @@ r5h_set_display_mode(display_mode* mode)
 	fprintf(stderr, "r5host.accelerant: set %ux%u space %#lx\n",
 		mode->virtual_width, mode->virtual_height, (unsigned long)mode->space);
 	if (find_mode(mode->virtual_width, mode->virtual_height) < 0
-		|| mode->space != B_RGB32)
+		|| !known_space(mode->space))
 		return B_BAD_VALUE;
 	memset((uint8*)sShared + sShared->offset, 0, sShared->size);
+	sShared->space = mode->space;
 	sShared->width = mode->virtual_width;
 	sShared->height = mode->virtual_height;
 	return B_OK;
@@ -188,7 +219,8 @@ r5h_get_display_mode(display_mode* mode)
 {
 	if (sShared == NULL)
 		return B_NO_INIT;
-	make_mode(mode, sShared->width, sShared->height);
+	make_mode(mode, sShared->width, sShared->height,
+		sShared->space != 0 ? sShared->space : B_RGB32);
 	return B_OK;
 }
 
@@ -225,6 +257,54 @@ r5h_move_display(uint16 x, uint16 y)
 static void
 r5h_set_indexed_colors(uint count, uint8 first, uint8* colors, uint32 flags)
 {
+	if (sShared == NULL || first + count > 256)
+		return;
+	memcpy(sShared->palette + first * 3, colors, count * 3);
+	atomic_add((int32*)&sShared->palette_serial, 1);
+}
+
+
+/*!	The hardware cursor: R5's app_server allows BDirectWindow only with one
+	(so its own cursor drawing can't clash with direct writes). r5host shows
+	the shape as the Renku pointer over its window; the position is the real
+	pointer's, so move_cursor has nothing to do. */
+static status_t
+r5h_set_cursor_shape(uint16 width, uint16 height, uint16 hotX, uint16 hotY,
+	uint8* andMask, uint8* xorMask)
+{
+	uint16 row, rowBytes = (width + 7) / 8;
+	if (sShared == NULL)
+		return B_NO_INIT;
+	if (width > 16 || height > 16)
+		return B_BAD_VALUE;
+	memset(sShared->cursor_and, 0xff, sizeof(sShared->cursor_and));
+	memset(sShared->cursor_xor, 0, sizeof(sShared->cursor_xor));
+	for (row = 0; row < height; row++) {
+		memcpy(sShared->cursor_and + row * 2, andMask + row * rowBytes,
+			rowBytes);
+		memcpy(sShared->cursor_xor + row * 2, xorMask + row * rowBytes,
+			rowBytes);
+	}
+	sShared->cursor_hot_x = hotX;
+	sShared->cursor_hot_y = hotY;
+	atomic_add((int32*)&sShared->cursor_serial, 1);
+	return B_OK;
+}
+
+
+static void
+r5h_move_cursor(uint16 x, uint16 y)
+{
+}
+
+
+static void
+r5h_show_cursor(bool visible)
+{
+	if (sShared == NULL)
+		return;
+	sShared->cursor_visible = visible;
+	atomic_add((int32*)&sShared->cursor_serial, 1);
 }
 
 
@@ -321,6 +401,9 @@ get_accelerant_hook(uint32 feature, void* data)
 		case B_GET_PIXEL_CLOCK_LIMITS:		return (void*)r5h_get_pixel_clock_limits;
 		case B_MOVE_DISPLAY:				return (void*)r5h_move_display;
 		case B_SET_INDEXED_COLORS:			return (void*)r5h_set_indexed_colors;
+		case B_SET_CURSOR_SHAPE:			return (void*)r5h_set_cursor_shape;
+		case B_MOVE_CURSOR:					return (void*)r5h_move_cursor;
+		case B_SHOW_CURSOR:					return (void*)r5h_show_cursor;
 		case B_DPMS_CAPABILITIES:			return (void*)r5h_dpms_capabilities;
 		case B_DPMS_MODE:					return (void*)r5h_dpms_mode;
 		case B_SET_DPMS_MODE:				return (void*)r5h_set_dpms_mode;

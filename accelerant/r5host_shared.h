@@ -19,7 +19,25 @@ typedef struct r5host_shared {
 	uint32	bytes_per_row;
 	uint32	offset;			/* of the frame buffer, from the area start */
 	uint32	size;			/* of the frame buffer */
+	/* The hardware cursor, set by the accelerant, shown by r5host as the
+	   Renku pointer over its window. A 16x16 cursor, 2 bytes a row. */
+	uint32	cursor_serial;	/* incremented on each change */
+	uint32	cursor_visible;
+	uint16	cursor_hot_x, cursor_hot_y;
+	uint8	cursor_and[32];
+	uint8	cursor_xor[32];
+	/* The mode's colour space (B_RGB32, B_RGB16, B_RGB15, B_CMAP8); r5host
+	   converts to RGB32. The palette is for B_CMAP8: r, g, b per index. */
+	uint32	space;
+	uint32	palette_serial;	/* incremented on each change */
+	uint8	palette[256 * 3];
 } r5host_shared;
+
+/* Every R5 team maps the frame buffer area here (libr5shim), as R5 had it
+   in kernel space at one address for all teams: BDirectWindow clients get
+   the app_server's frame buffer pointer and write through it. */
+#define R5HOST_FB_BASE		((void*)0x6c000000)
+#define R5HOST_FB_CLONE		"r5host framebuffer (r5)"
 
 /* Input: r5host writes these to the port R5HOST_INPUT_PORT; the
    r5host_input add-on in R5's input_server turns them into BMessages. */

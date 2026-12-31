@@ -36,6 +36,7 @@
 #include <sys/stat.h>
 
 #include "r5shim.h"
+#include "../accelerant/r5host_shared.h"
 
 
 extern char** environ;
@@ -825,4 +826,25 @@ patch_libbe_get_path(void)
 		return;
 	memcpy(call + 1, &target, 4);
 	mprotect((void*)page, 2 * B_PAGE_SIZE, PROT_READ | PROT_EXEC);
+}
+
+
+/*	R5's frame buffer was in kernel space, at one address in every team, and
+	the app_server hands that address to BDirectWindow clients. Every R5
+	team maps r5host's frame buffer at R5HOST_FB_BASE, and r5host.accelerant
+	uses this mapping when it finds it.
+*/
+static void __attribute__((constructor))
+map_frame_buffer(void)
+{
+	void* address = R5HOST_FB_BASE;
+	area_id source = find_area(R5HOST_AREA_NAME);
+	area_id area;
+	if (source < 0)
+		return;
+	area = clone_area(R5HOST_FB_CLONE, &address, B_EXACT_ADDRESS,
+		B_READ_AREA | B_WRITE_AREA, source);
+	if (area < 0 && getenv("R5SHIM_TRACE") != NULL)
+		fprintf(stderr, "r5shim: frame buffer not mapped: %s\n",
+			strerror(area));
 }
