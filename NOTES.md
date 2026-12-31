@@ -244,10 +244,9 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 - Right-button drag works: on release R5 Tracker offers Create Link / Relative Link / Move / Copy Here
   (work/right-drag-menu.png). It has to start moving soon after the press. Test scripts that held
   the button about 0.4 s first got nothing.
-- Hangs: the app_server sometimes deadlocks after an app quits or a window thread ends (all window
-  lock users wait in ReadLock, one thread in WriteLock). The cause is app_server's xgetpid() cache
-  (stack page -> thread id); Renku reuses a dead thread's stack at once. The apps agent patched it
-  (apps.c), but that did not end the deadlock: see "Bundled apps and preferences". One capture
+- Hangs (fixed in ee28943): the app_server deadlocked (all window lock users in ReadLock, one thread
+  in WriteLock). Cause: R5's getpid() returns the thread id and Renku's the team id; see "The
+  app_server deadlock" under "Bundled apps and preferences". One capture
   (tools: scratchpad r5peek, lock words + frame args): the write owner w:livetest (recursion 2) called
   ReadLock via grLock -> LockPort with thread id = the app_server main thread, taken from its
   RenderContext's owner field (+0x16c, used when >= 0). So the recursion check failed and it waited on
@@ -266,12 +265,12 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 | Terminal | works (partly) | /dev/pt and /dev/tt are the same on Renku. `/bin/sh -login` is now R5's bash 2.03 with R5's /etc/profile: "/bin/x" and "/etc/x" map to R5's file when R5 has one. Typing, ls, ps work. Ctrl+C and echo for `cat` don't (termios, being done in tty.c by the input agent). |
 | StyledEdit | works | Typing, menus, Save As panel, file plus R5 attributes (styles, wrap, be:encoding, BEOS:TYPE). The panel opens in the launch cwd (/boot/r5 from run-r5.sh). |
 | ShowImage | works | PNG through R5's PNGTranslator (no GIF translator in R5). |
-| NetPositive | partly | Starts, shows its built-in start page. Loading an http URL wasn't tested: the app_server deadlocked first (below). |
+| NetPositive | works | Start page, then http://example.com loads and draws (several windows, one team). Once, a URL typed 2 s after launch, during the start page load, hung the window in BBitmap::AddChild -> view_builder -> sread with the app_server's threads idle in sread2 and both session ports empty (the server never sent the reply); 3 more tries did not reproduce it. HTTPS is not expected to work. |
 | Pulse | works | Shows 4 CPUs with load. |
 | DiskProbe | starts | Device/file chooser shows /dev/disk/scsi/2/0/0/0; probing not tested. |
 | Time | works | Needed _kget_rtc_info_, _kget_tzfilename_, _kset_tzfilename_ (from Time's call sites). The R5 world keeps its own time zone in home/config/settings/r5shim_timezone; set_timezone and stime never touch Renku's zone or clock. The year shows 2010 (R5's date control). |
 | Fonts, Menu, Keymap, Mouse, Backgrounds | start | Windows draw fully; settings changes not tested. |
-| Screen, ScrollBar, Workspaces, Keyboard, DataTranslations | not checked | Launched during a deadlocked session, so these runs prove nothing. Screen only changes the R5 mode, which r5host follows (r5host commit 0842f6b); Renku's mode is never set. |
+| Screen, ScrollBar, Workspaces, Keyboard, DataTranslations, FileTypes | start | Windows draw fully (DataTranslations lists R5's translators); settings changes not tested. Screen only changes the R5 mode, which r5host follows (r5host commit 0842f6b); Renku's mode is never set. |
 | Network (pref) | broken | Imports _netconfig_set, _net_settings_open, _net_settings_save (R5 libnet private). Leave it: Renku does networking. |
 | PoorMan | broken | Imports _start_thread. |
 | MediaPlayer, SoundRecorder | see Sound | media_server and r5audio (media agent). |
@@ -290,29 +289,28 @@ load_image and execve drop LD_PRELOAD and LIBRARY_PATH for programs outside R5_R
 runs without the shim. With the shim, Renku's ls printed "total 0" (the shim's stat has R5's layout) and
 saw R5's /boot/home.
 
-### The app_server deadlock (open, the main blocker)
-- What it looks like: the R5 screen stops updating, the clock freezes, new apps hang in
-  BApplication (connect_to_app_server, or the first BScreen/BWindow call). In the app_server one window
-  thread waits in SuperDoubleExtraSpecialRWLock::WriteLock and every other user of the global window
-  lock waits in ReadLock. No live thread holds a read lock while blocked somewhere else.
-- Every case seen involves Deskbar's server threads: w:Deskbar is the writer, in size_to / end_update /
-  InvalInView (resizing when an app comes or goes, or redrawing), and w:Twitcher is often a reader.
-  Repro: start and kill Pulse in a loop (6 to 12 rounds), or just use the desktop for a while
-  (StyledEdit + Save panel + NetPositive froze it). With Deskbar killed, 12 of 12 kill rounds worked.
-  Graceful quits (R5's `quit SIGNATURE`) also hang it, only less often.
+### The app_server deadlock (fixed: getpid)
+- What it looked like: the R5 screen stops updating, the clock freezes, new apps hang in
+  BApplication. In the app_server one thread waits in SuperDoubleExtraSpecialRWLock::WriteLock on the
+  global window lock (0x1231b4) and every other user waits in ReadLock. Repro: start and kill Pulse
+  with Deskbar running (hung within 3 to 11 rounds), or a new Terminal while Deskbar resizes.
 - Lock layout, from the binary: count at +0 (readers +1, a writer -100000), reader sem +4, writer sem
-  +8, write owner thread +0xc, recursion +0x10, benaphore +0x14. The ReadLock(long)/WriteLock(long)
-  variants take the thread id from the caller; recursion is honoured only for the write owner, so a
-  thread that already holds a read lock and asks again while a writer waits deadlocks.
-- RenderContexts keep the lock past grUnlock: new_view sets grSetLockingPersistence(rc, 2000) and
-  grSetOwnerThread(rc, xgetpid()); grLock takes the fast path when rc+0x18c (holder) is the caller.
-  TSession::sread2 polls its port (read_port_etc, B_TIMEOUT, 0; Renku returns B_WOULD_BLOCK as R5 did)
-  and calls a give-up hook before blocking. The next lead: find the reader that keeps the lock
-  (persistent RenderContext locks of Deskbar's windows, grGiveUpLocks call sites, the Updater thread,
-  which also waits in ReadLock in check_update).
-- Ruled out: the xgetpid() cache. Patched in memory (apps.c, verified "app_server xgetpid patched"
-  with R5SHIM_TRACE=1), and it still deadlocks. kill_thread is never called inside the app_server
-  during the repro (instrumented once).
+  +8, write owner thread +0xc, recursion +0x10, benaphore +0x14. ReadLock(long)/WriteLock(long) take
+  the thread id from the caller; recursion is honoured only when that id is the write owner.
+- Evidence: at the hang the lock read count -99994, write owner 9891 = the app_server's MAIN thread,
+  recursion 4, while the main thread sat idle in dequeue_message and w:Deskbar waited in ReadLock
+  (resize -> Expose -> ClearViews -> grLock -> LockPort). The boot agent's captures showed the same
+  thing from the other side: a window thread locks under one id and relocks or unlocks under another,
+  so it waits on itself or leaks the write lock.
+- Cause: xgetpid() (0x6fca8) caches one (stack page, thread id) pair behind a spin flag (0x112f64); when
+  the flag is busy it calls getpid() (0x6fd20). R5's getpid() is the calling thread's id: R5 libroot
+  `__getpid` is `mov %fs:0x4,%eax`, and `_init_tls` (run by `thread_start` and `initialize_before`)
+  stores `_kfind_thread_(0)` in that slot. Renku's getpid() is the team id, which is the main thread's
+  id. So under contention a window thread took the lock as "main".
+- Fix (apps.c): getpid() returns find_thread(NULL) when called from an image under R5_ROOT, and the team
+  id otherwise (the shim and Renku libraries keep pid semantics). After it: 30 of 30 Pulse kill rounds
+  with Deskbar running, twice; StyledEdit with the Save panel and NetPositive loading a page work.
+  The xgetpid cache-hit patch stays (a new thread can get a dead thread's stack page).
 - Tools: build/r5stack TEAM prints every thread's stack as image + offset; resolve app_server and libbe
   offsets against `objdump -d` of the R5 binaries (offset = address in the file, the images are linked
   at 0). r5stack used to leave R5's picasso thread stopped: a thread in receive_data only stops when data
