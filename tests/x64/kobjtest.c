@@ -5,8 +5,10 @@
  * Tests of r5run's emulated R5 kernel objects, as an R5 program: threads,
  * teams, areas, ports, semaphores, time, signals, load_image, fork.
  * Build on the 32-bit VM with gcc 2.95 (it uses only calls R5's libroot
- * has): gcc -O -o kobjtest tests/x64/kobjtest.c
+ * has; R5's own for _kshutdown_):
+ *   gcc -O -o kobjtest tests/x64/kobjtest.c /boot/r5/beos/system/lib/libroot.so
  * Run on 64-bit Renku: r5run /path/to/kobjtest
+ * "kobjtest shutdown" (by hand) ends the whole R5 world.
  * Prints one line per check, "ok" or "FAIL", and exits with the failures.
  */
 
@@ -206,6 +208,21 @@ main(int argc, char** argv)
 
 	if (argc > 1 && strcmp(argv[1], "server") == 0)
 		return server();
+	if (argc > 1 && strcmp(argv[1], "debugger") == 0) {
+		debugger("kobjtest asked for it");
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "shutdown") == 0) {
+		/* run by hand: ends every R5 team (and r5host), not Renku's */
+		extern status_t _kshutdown_(int reboot);
+		_kshutdown_(false);
+		return 99;
+	}
+	if (argc > 1 && strcmp(argv[1], "exec") == 0) {
+		/* R5's path, mapped into the R5 world */
+		execl("/boot/beos/bin/sh", "sh", "-c", "exit 7", NULL);
+		return 99;
+	}
 
 	/* identity */
 	CHECK("getpid() is the thread id", getpid() == find_thread(NULL));
@@ -367,6 +384,30 @@ main(int argc, char** argv)
 	}
 
 	test_cross_team(argv[0]);
+	{
+		extern char** environ;
+		const char* args[] = { argv[0], "debugger", NULL };
+		status_t result = 0;
+		thread_id team = load_image(2, args, (const char**)environ);
+		resume_thread(team);
+		CHECK("debugger() ends the team with a failure",
+			team > 0 && wait_for_thread(team, &result) == B_OK
+			&& result != 0);
+		args[1] = "exec";
+		team = load_image(2, args, (const char**)environ);
+		resume_thread(team);
+		CHECK("execl() of an R5 program by its R5 path",
+			team > 0 && wait_for_thread(team, &result) == B_OK
+			&& result == 7);
+		printf("     exec'd team's status %ld\n", (long)result);
+		args[0] = "true";	/* a bare name: R5's PATH */
+		args[1] = NULL;
+		team = load_image(1, args, (const char**)environ);
+		resume_thread(team);
+		CHECK("load_image of a name in PATH",
+			team > 0 && wait_for_thread(team, &result) == B_OK
+			&& result == 0);
+	}
 
 	printf("%d failure(s)\n", sFailures);
 	return sFailures;

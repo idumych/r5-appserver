@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -549,8 +550,16 @@ KOBJ_CALL(getpgrp)
 	r5_return(call, getpgrp());
 }
 
+/*!	The child load_image() made a session leader (start_program()) can't
+	be put in a group, and needn't: it is its group's leader already. */
+static thread_id sSessionChild = -1;
+
 KOBJ_CALL(setpgid)
 {
+	if (SARG(0) > 0 && SARG(0) == SARG(1) && SARG(0) == sSessionChild) {
+		r5_return(call, 0);
+		return;
+	}
 	r5_return(call, setpgid(SARG(0), SARG(1)) == 0 ? 0 : errno);
 }
 
@@ -781,6 +790,70 @@ host_args(uint32 argvAddr, int32 argc, char** env, char*** _argv)
 }
 
 
+/*	R5's Terminal starts its shell with load_image() and then puts it in a
+	group of its own, but Renku's tty takes a foreground group only from
+	its controlling process, so Ctrl+C reached nobody (shim/tty.c). So a
+	program started while fd 0 is a tty that isn't ours gets
+	R5RUN_SETSID=1: its r5run makes itself a session leader with that tty
+	as its controlling tty and its group in the foreground, before R5 code
+	runs (kobj_init()), and the parent's setpgid() for it is skipped.
+	('pgid' on the tty is a no-op, x64/r5dev.c.) */
+#define SETSID_VARIABLE	"R5RUN_SETSID=1"
+
+
+static char**
+add_setsid(char** env, int* added)
+{
+	char** bigger;
+	int count = 0;
+	*added = 0;
+	if (!isatty(0) || tcgetsid(0) >= 0)
+		return env;
+	while (env[count] != NULL)
+		count++;
+	bigger = (char**)realloc(env, (count + 2) * sizeof(char*));
+	if (bigger == NULL)
+		return env;
+	bigger[count] = strdup(SETSID_VARIABLE);
+	bigger[count + 1] = NULL;
+	*added = 1;
+	return bigger;
+}
+
+
+static void
+become_tty_session_leader(void)
+{
+	const char* name;
+	char** entry;
+	int fd;
+
+	if (getenv("R5RUN_SETSID") == NULL)
+		return;
+	/* removed in place: R5's environ is this array */
+	for (entry = environ; *entry != NULL; entry++) {
+		if (strcmp(*entry, SETSID_VARIABLE) == 0) {
+			do
+				entry[0] = entry[1];
+			while (*entry++ != NULL);
+			break;
+		}
+	}
+	if (setsid() < 0) {
+		fprintf(stderr, "r5run: setsid: %s\n", strerror(errno));
+		return;
+	}
+	if (ioctl(0, TIOCSCTTY, 0) < 0 && (name = ttyname(0)) != NULL) {
+		/* a session leader's first tty open makes it the controlling tty */
+		fd = open(name, O_RDWR);
+		if (fd >= 0)
+			close(fd);
+	}
+	if (tcsetpgrp(0, getpgrp()) < 0)
+		fprintf(stderr, "r5run: tcsetpgrp: %s\n", strerror(errno));
+}
+
+
 static thread_id
 start_program(r5_call* call, int32 argc, uint32 argvAddr, uint32 envAddr)
 {
@@ -788,7 +861,7 @@ start_program(r5_call* call, int32 argc, uint32 argvAddr, uint32 envAddr)
 	char** argv = NULL;
 	sigset_t mask, old;
 	thread_id thread;
-	int count;
+	int count, session;
 
 	if (env == NULL)
 		return B_NO_MEMORY;
@@ -797,10 +870,13 @@ start_program(r5_call* call, int32 argc, uint32 argvAddr, uint32 envAddr)
 		free_vector(env);
 		return count;
 	}
+	env = add_setsid(env, &session);
 	trap_free_mask(call, &mask);
 	sigprocmask(SIG_SETMASK, &mask, &old);
 	thread = load_image(count, (const char**)argv, (const char**)env);
 	sigprocmask(SIG_SETMASK, &old, NULL);
+	if (session && thread >= 0)
+		sSessionChild = thread;
 	free_vector(argv);
 	free_vector(env);
 	return thread;
@@ -1565,6 +1641,7 @@ KOBJ_CALL(_kgrant_)
 static void __attribute__((constructor))
 kobj_init(void)
 {
+	become_tty_session_leader();
 	if (r5_map_frame_buffer != NULL)
 		r5_map_frame_buffer();
 	kobj_karea_init();
