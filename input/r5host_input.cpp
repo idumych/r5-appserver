@@ -7,16 +7,23 @@
  * window) writes to a port and hands them to the input_server as R5 input
  * messages: a pointing device with absolute coordinates, and a keyboard.
  *
+ * It also bridges R5's clipboard with Renku's, and turns files dropped on
+ * r5host's window into an R5 drag and drop at the same point.
+ *
  * It runs inside R5's input_server with R5's libbe, so it only uses BeOS R5
  * API. The class keeps no data members: Renku's BInputServerDevice header
  * may not match R5's class layout, so all state lives in statics.
  */
 
 #include <Clipboard.h>
+#include <Entry.h>
 #include <InputServerDevice.h>
 #include <InterfaceDefs.h>
 #include <Message.h>
 #include <OS.h>
+#include <Screen.h>
+#include <View.h>
+#include <Window.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +35,7 @@ static input_device_ref sMouseRef = { "r5host pointer", B_POINTING_DEVICE, NULL 
 static input_device_ref sKeyboardRef = { "r5host keyboard", B_KEYBOARD_DEVICE, NULL };
 static thread_id sThread = -1;
 static thread_id sClipThread = -1;
+static thread_id sDropThread = -1;
 static volatile bool sRunning;
 static int32 sStarted;
 
@@ -175,6 +183,119 @@ clipboard_thread(void*)
 }
 
 
+/*!	Sends a mouse message as if from the pointing device. */
+static void
+send_mouse(uint32 what, float x, float y, int32 buttons)
+{
+	if (sDevice == NULL)
+		return;
+	BMessage* message = new BMessage(what);
+	message->AddInt64("when", system_time());
+	message->AddFloat("x", x);
+	message->AddFloat("y", y);
+	message->AddInt32("buttons", buttons);
+	message->AddInt32("modifiers", modifiers());
+	if (what == B_MOUSE_DOWN)
+		message->AddInt32("clicks", 1);
+	if (sDevice->EnqueueMessage(message) != B_OK)
+		delete message;
+}
+
+
+/*!	Drops refs in R5 at x/y (0..1): R5's app_server delivers a drop only at
+	the end of a drag one of its clients started. So a small window of our
+	own (plain R5 BWindow and BView, no subclasses) is put under the point,
+	gets a mouse down, starts the drag with DragMessage(), hides, and the
+	mouse goes up over the window that is under the point now. That window
+	gets a B_SIMPLE_DATA with "refs", WasDropped() and DropPoint() like any
+	R5 drag and drop.
+*/
+static void
+drop_in_r5(float x, float y, BMessage* drag)
+{
+	static BWindow* window;
+	static BView* view;
+	const float kSize = 16;
+
+	BRect screen = BScreen().Frame();
+	float px = screen.left + x * (screen.Width() + 1);
+	float py = screen.top + y * (screen.Height() + 1);
+	if (window == NULL) {
+		// Not R5HOST_DROP_PORT's name: the window's port carries its title.
+		window = new BWindow(BRect(0, 0, kSize - 1, kSize - 1), "r5host dropper",
+			B_NO_BORDER_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL,
+			B_AVOID_FOCUS | B_NOT_MOVABLE | B_NOT_RESIZABLE | B_NOT_ZOOMABLE
+				| B_NOT_CLOSABLE, B_ALL_WORKSPACES);
+		view = new BView(window->Bounds(), "drop", B_FOLLOW_ALL, 0);
+		window->AddChild(view);
+		window->MoveTo(px - kSize / 2, py - kSize / 2);
+		window->Show();
+	} else if (window->Lock()) {
+		window->MoveTo(px - kSize / 2, py - kSize / 2);
+		window->Show();
+		window->Unlock();
+	}
+	snooze(150000);
+
+	send_mouse(B_MOUSE_MOVED, x, y, 0);
+	snooze(30000);
+	send_mouse(B_MOUSE_DOWN, x, y, B_PRIMARY_MOUSE_BUTTON);
+	snooze(100000);
+	if (window->Lock()) {
+		view->DragMessage(drag, view->Bounds());
+		window->Hide();
+		window->Unlock();
+	}
+	snooze(100000);
+	send_mouse(B_MOUSE_MOVED, x, y, B_PRIMARY_MOUSE_BUTTON);
+	snooze(50000);
+	send_mouse(B_MOUSE_UP, x, y, 0);
+}
+
+
+/*!	Reads r5host's drops (R5HOST_DROP_PORT, created here) and drops them in
+	R5. The refs are Renku's; R5 programs open them through the shim.
+*/
+static int32
+drop_thread(void*)
+{
+	size_t size = sizeof(r5host_drop)
+		+ R5HOST_DROP_MAX * sizeof(r5host_drop_entry);
+	uint8* buffer = (uint8*)malloc(size);
+	port_id port = create_port(4, R5HOST_DROP_PORT);
+	if (buffer == NULL || port < 0) {
+		free(buffer);
+		return B_ERROR;
+	}
+
+	while (sRunning) {
+		int32 code;
+		ssize_t length = read_port_etc(port, &code, buffer, size,
+			B_RELATIVE_TIMEOUT, 300000);
+		if (length < (ssize_t)sizeof(r5host_drop) || code != R5HOST_DROP_CODE)
+			continue;
+		r5host_drop* drop = (r5host_drop*)buffer;
+		r5host_drop_entry* entries = (r5host_drop_entry*)(drop + 1);
+		if (drop->count <= 0 || drop->count > R5HOST_DROP_MAX
+			|| length < (ssize_t)(sizeof(r5host_drop)
+				+ drop->count * sizeof(r5host_drop_entry)))
+			continue;
+
+		BMessage drag(B_SIMPLE_DATA);
+		for (int32 i = 0; i < drop->count; i++) {
+			entries[i].name[sizeof(entries[i].name) - 1] = '\0';
+			entry_ref ref(entries[i].device, entries[i].directory,
+				entries[i].name);
+			drag.AddRef("refs", &ref);
+		}
+		drop_in_r5(drop->x, drop->y, &drag);
+	}
+	delete_port(port);
+	free(buffer);
+	return B_OK;
+}
+
+
 status_t
 R5HostInput::Start(const char* device, void* cookie)
 {
@@ -185,6 +306,9 @@ R5HostInput::Start(const char* device, void* cookie)
 		sClipThread = spawn_thread(clipboard_thread, "r5host clipboard",
 			B_LOW_PRIORITY, NULL);
 		resume_thread(sClipThread);
+		sDropThread = spawn_thread(drop_thread, "r5host drop",
+			B_NORMAL_PRIORITY, NULL);
+		resume_thread(sDropThread);
 	}
 	return B_OK;
 }
@@ -198,6 +322,7 @@ R5HostInput::Stop(const char* device, void* cookie)
 		status_t result;
 		wait_for_thread(sThread, &result);
 		wait_for_thread(sClipThread, &result);
+		wait_for_thread(sDropThread, &result);
 	}
 	return B_OK;
 }

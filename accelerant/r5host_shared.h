@@ -71,4 +71,23 @@ typedef struct r5host_event {
 #define R5HOST_CLIP_CODE			'r5cb'
 #define R5HOST_CLIP_MAX				65536
 
+/* Files dropped on r5host's window: one message on R5HOST_DROP_PORT, an
+   r5host_drop and then count r5host_drop_entry records. The entries are
+   Renku entry_refs; R5 programs open them through the shim. */
+#define R5HOST_DROP_PORT		"r5host drop"
+#define R5HOST_DROP_CODE		'r5dr'
+#define R5HOST_DROP_MAX			32
+
+typedef struct r5host_drop {
+	float	x, y;			/* 0..1 across the R5 screen */
+	int32	count;
+	int32	modifiers;
+} r5host_drop;
+
+typedef struct r5host_drop_entry {
+	int32	device;
+	int64	directory;
+	char	name[256];
+} r5host_drop_entry;
+
 #endif	/* R5HOST_SHARED_H */

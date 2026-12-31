@@ -8,8 +8,10 @@
 
 #include <Application.h>
 #include <Bitmap.h>
+#include <ByteOrder.h>
 #include <Clipboard.h>
 #include <Cursor.h>
+#include <Entry.h>
 #include <String.h>
 #include <MessageRunner.h>
 #include <Screen.h>
@@ -326,6 +328,10 @@ public:
 			ClipboardFromR5(message);
 			return;
 		}
+		if (message->WasDropped() && message->HasRef("refs")) {
+			DropToR5(message);
+			return;
+		}
 		if (message->what == kRefresh) {
 			UpdateCursor();
 			// After a second without changes or input, look 8 times a
@@ -369,6 +375,46 @@ public:
 		}
 		BCursor cursor(data);
 		fView->SetViewCursor(&cursor);
+	}
+
+	//!	Files dropped on the window: to the r5host_input add-on, which drops
+	//	them in R5 at the same point.
+	void DropToR5(BMessage* message)
+	{
+		port_id port = find_port(R5HOST_DROP_PORT);
+		if (port < 0)
+			return;
+		BPoint where = message->DropPoint();
+		fView->ConvertFromScreen(&where);
+		BRect bounds = fView->Bounds();
+
+		size_t size = sizeof(r5host_drop)
+			+ R5HOST_DROP_MAX * sizeof(r5host_drop_entry);
+		uint8* buffer = (uint8*)calloc(1, size);
+		if (buffer == NULL)
+			return;
+		r5host_drop* drop = (r5host_drop*)buffer;
+		r5host_drop_entry* entries = (r5host_drop_entry*)(drop + 1);
+		drop->x = where.x / (bounds.Width() + 1);
+		drop->y = where.y / (bounds.Height() + 1);
+		drop->modifiers = modifiers();
+		entry_ref ref;
+		for (int32 i = 0; drop->count < R5HOST_DROP_MAX
+				&& message->FindRef("refs", i, &ref) == B_OK; i++) {
+			if (ref.name == NULL)
+				continue;
+			r5host_drop_entry& entry = entries[drop->count++];
+			entry.device = ref.device;
+			entry.directory = ref.directory;
+			strlcpy(entry.name, ref.name, sizeof(entry.name));
+		}
+		if (drop->count > 0) {
+			write_port_etc(port, R5HOST_DROP_CODE, buffer, sizeof(r5host_drop)
+				+ drop->count * sizeof(r5host_drop_entry), B_RELATIVE_TIMEOUT,
+				1000000);
+		}
+		free(buffer);
+		Activate();
 	}
 
 	//!	Renku's clipboard changed: send its text to R5, unless it came from R5.
@@ -512,6 +558,70 @@ seed_app_server_settings(uint32 width, uint32 height)
 }
 
 
+/*!	Writes Renku's current key map as R5's (R5_ROOT/.../Key_map), which R5's
+	input_server reads at start: the file format is the same (key_map in
+	32-bit big-endian words, then the size of the characters and the
+	characters). Typed text doesn't depend on it, r5host forwards Renku's
+	bytes, but R5 programs that read the key map (Keymap, get_key_map())
+	then see Renku's layout.
+*/
+static void
+seed_key_map()
+{
+	key_map* keys;
+	char* chars;
+	get_key_map(&keys, &chars);
+	if (keys == NULL || chars == NULL) {
+		free(keys);
+		free(chars);
+		return;
+	}
+	// get_key_map() doesn't give the size of chars: the end of the last
+	// string any map or dead key table points to.
+	ssize_t charsSize = 0;
+	const int32* maps[] = { keys->control_map, keys->option_caps_shift_map,
+		keys->option_caps_map, keys->option_shift_map, keys->option_map,
+		keys->caps_shift_map, keys->caps_map, keys->shift_map,
+		keys->normal_map };
+	for (uint32 m = 0; m < sizeof(maps) / sizeof(maps[0]); m++) {
+		for (int k = 0; k < 128; k++) {
+			int32 offset = maps[m][k];
+			if (offset >= 0 && offset + 1 + (uint8)chars[offset] > charsSize)
+				charsSize = offset + 1 + (uint8)chars[offset];
+		}
+	}
+	const int32* deadKeys[] = { keys->acute_dead_key, keys->grave_dead_key,
+		keys->circumflex_dead_key, keys->dieresis_dead_key,
+		keys->tilde_dead_key };
+	for (uint32 d = 0; d < sizeof(deadKeys) / sizeof(deadKeys[0]); d++) {
+		for (int k = 0; k < 32; k++) {
+			int32 offset = deadKeys[d][k];
+			if (offset >= 0 && offset + 1 + (uint8)chars[offset] > charsSize)
+				charsSize = offset + 1 + (uint8)chars[offset];
+		}
+	}
+
+	const char* root = getenv("R5_ROOT");
+	char path[B_PATH_NAME_LENGTH];
+	snprintf(path, sizeof(path), "%s/home/config/settings/Key_map",
+		root != NULL ? root : "/boot/r5");
+	FILE* file = fopen(path, "w");
+	if (file != NULL) {
+		uint32* words = (uint32*)keys;
+		for (uint32 i = 0; i < sizeof(key_map) / sizeof(uint32); i++) {
+			uint32 word = B_HOST_TO_BENDIAN_INT32(words[i]);
+			fwrite(&word, sizeof(word), 1, file);
+		}
+		uint32 size = B_HOST_TO_BENDIAN_INT32((uint32)charsSize);
+		fwrite(&size, sizeof(size), 1, file);
+		fwrite(chars, charsSize, 1, file);
+		fclose(file);
+	}
+	free(keys);
+	free(chars);
+}
+
+
 /*!	Closing the window ends the R5 world: every team started from R5_ROOT. */
 static void
 stop_r5_world()
@@ -537,6 +647,7 @@ main()
 	BApplication app("application/x-vnd.idumych-r5host");
 	default_mode(&width, &height);
 	seed_app_server_settings(width, height);
+	seed_key_map();
 
 	uint32 bytesPerRow = kMaxWidth * 4;
 	uint32 offset = B_PAGE_SIZE;

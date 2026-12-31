@@ -387,3 +387,39 @@ From R5's Terminal, stty, sh and telnet binaries:
 - suspend_thread, set_thread_priority, delete_port, delete_sem worked across teams on Renku; now
   refused for Renku teams like kill (dba1c48). kill() on a thread id goes to send_signal, as R5's did.
 - r5setup --force only removes directories in a root that already holds R5 (ab142f6).
+
+## Keyboard layouts, drag and drop, key repeat (host/, input/; tested on r5as3)
+
+- Layouts: r5host forwards Renku's resulting bytes (UTF-8) with each key, and R5 programs use
+  those: R5's own keyboard add-on isn't loaded, and R5's input_server doesn't redo them from its
+  keymap. With Renku's German keymap, R5 StyledEdit and Terminal got z/y swapped, ß ä ö ü,
+  AltGr+Q @, AltGr+7/0/ß { } \, Shift+2/3 " §, dead keys ´e é and `a à (screenshot ~/VMs/r5as3/shots/k8c.png). The
+  euro sign arrives as E2 82 AC but R5's fonts have no glyph for it. The ^ key gives nothing
+  and ^a gives a in Renku's own Terminal too (a Renku keymap matter, not r5host).
+- r5host also writes Renku's key map as R5's Key_map at start (same file format: key_map in
+  big-endian words, chars size, chars; byte-identical to Renku's file), so R5's Keymap
+  preferences and get_key_map() show Renku's layout. A change in R5's Keymap lasts until the
+  next start.
+- Drag and drop Renku -> R5: files dropped on r5host's window go to the add-on (port
+  "r5host drop": point and Renku entry_refs). R5's app_server only drops at the end of a drag
+  one of its clients started, so the add-on (in R5's input_server, an R5 BApplication) puts a
+  16x16 borderless window of its own (plain BWindow/BView, no subclass, so no vtable
+  differences matter) under the point, sends a mouse down, calls DragMessage() with
+  B_SIMPLE_DATA + "refs", hides the window and sends the mouse up. The target gets a normal R5
+  drop. Tested: on R5 Terminal (inserts the path), on R5's desktop (Tracker copies the file
+  there), on the Deskbar entries of StyledEdit and ShowImage (they open the Renku file through
+  the ref). R5's StyledEdit and ShowImage windows themselves ignore dropped files (no
+  B_SIMPLE_DATA handling in either binary), as on R5. The path an R5 program shows for a Renku
+  file under /boot/home is Renku's, and in R5 that path names R5_ROOT/home: opening by ref works,
+  reopening by path doesn't.
+  The helper window must not be titled like the port: a window's port carries its title, and
+  find_port() picked it.
+- R5 -> Renku (not done): the add-on would need to see R5 drags leave the window. A drag that
+  ends over r5host's own edge isn't visible to R5 apps; it would take an R5 window along the
+  border or a hook in the app_server's drag tracking, then r5host starting a Renku drag
+  (DragMessage with Renku refs for the R5 files, which are Renku files) when the pointer
+  leaves.
+- Key repeat: R5 takes repeated B_KEY_DOWNs with be:key_repeat (a held key injected on the
+  input port gave 11 characters). Renku itself doesn't repeat keys held through QEMU (QMP
+  key-down, 2 s, key-up gives one character in Renku's Terminal too: QEMU's PS/2 has no
+  typematic), so a real held key couldn't be tested here.
