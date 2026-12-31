@@ -6,8 +6,14 @@
 #define R5SHIM_H
 
 #include <stddef.h>
+#include <OS.h>
 
 /*!	Returns the Renku path for an R5 path: in buffer, or path itself. */
 const char* r5_path(const char* path, char* buffer, size_t size);
+
+/*!	Port and token to give the kernel for an R5 app's node monitor or live
+	query target (notify.c). With create 0, only existing mappings are used. */
+void r5_notify_target(port_id port, int32 token, int create,
+	port_id* kernelPort, int32* kernelToken);
 
 #endif	/* R5SHIM_H */

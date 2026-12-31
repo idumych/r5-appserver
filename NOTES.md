@@ -34,8 +34,31 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 - BFS on Renku can't rename attributes: `_krename_attr_` copies and removes.
 - Renku libroot's `_kstatfs_` ignores the volume cookie R5's BVolumeRoster passes, so the shim has its own
   (fixes `query -a`). chmod/chown/utime/readlink/symlink are path-mapped too (copyattr needs them).
-- Not working yet: node monitor and live query messages. The calls succeed, but Renku's kernel sends
-  KMessages ('KMsG' magic, port code 'pjpp'), which R5's BLooper can't unflatten. Needs a translating
-  port/thread or a hook in R5's message reading.
+- Node monitor and live query messages: see the next section (shim/notify.c). Renku's kernel sends
+  KMessages, which R5's BLooper can't unflatten, so the shim translates them.
 - Tested with R5's listattr, catattr, addattr, rmattr, copyattr, settype, query (-a, -v), mkindex, lsindex,
   rmindex, df, and a storage-kit test (BDirectory, BEntry, BFile, BSymLink, BNode attrs, BVolume) run on R5 libbe.
+
+## Node monitor and live query messages (shim/notify.c)
+- Path on Renku: kernel KMessage (header magic 'kMsG', 4-byte aligned fields) -> kernel messaging area ->
+  Renku's registrar, which writes the buffer unchanged to the target port with code 'pjpp' and the target
+  token in the KMessage header. R5's BLooper::ReadMessageFromPort takes 'pjpp' but only unflattens R5's
+  format (magic 'FOB1'), so R5 apps got B_NOT_A_MESSAGE.
+- Fix: `_kstart_watching_vnode_`, `_kopen_query_` (flags & 1 = live) give the kernel the shim's own port
+  ("r5shim notifications") and a token that indexes a (app port, app token) table; `_kstop_watching_vnode_`
+  and `_kstop_notifying_` look the pair up. A thread reads the KMessages, rebuilds each with R5 libbe's
+  BMessage (`__8BMessageUl`, `AddData__8BMessagePCcUlPCvlbl`, resolved with dlsym) and sends it with R5's
+  `BMessage::_send_(port, token, preferred, timeout, replyRequired, BMessenger&)`, so the app's port sees
+  R5's own flattened format. R5 writes token -2 for the preferred handler (watch_node with a NULL handler
+  passes -2); the shim passes preferred = (token == -2), which R5 flattens the same way.
+- Field names and types already match R5 (opcode/device int32, directory/node/"from directory"/
+  "to directory" int64, name/attr string, "new device" int32); Renku's extras ("from name", "node device",
+  "fields", "cause") are passed on. libtracker uses only R5's names. Fields are copied generically, so any
+  future KMessage field reaches R5 too.
+- Tokens are never reused (a live query may still send to an old one). A send to a dead port stops
+  notifications for that token. A send waits up to 1 s if the app's port is full, then drops the message.
+- Watch flags are R5's = Renku's: B_WATCH_NAME 1, STAT 2, ATTR 4, DIRECTORY 8, MOUNT 0x10.
+- Tested in r5as with tests/nmtest.cpp (raw port, R5 Unflatten) and tests/looptest.cpp (a real R5 BLooper
+  with a common filter, R5 watch_node() and a live BQuery): entry created/removed/moved, stat and attr
+  changed, device mounted/unmounted (BFS image), query entry created/removed, stop watching. Build:
+  `g++ -o t tests/looptest.cpp /boot/r5/lib/libbe.so build/libr5shim.so` (R5 classes are declared by hand).

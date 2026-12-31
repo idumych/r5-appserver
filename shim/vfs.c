@@ -81,6 +81,7 @@ extern status_t	_kern_stop_watching(dev_t device, ino_t node, port_id port,
 
 
 #define R5_WATCH_MOUNT	0x10
+#define R5_LIVE_QUERY	0x01
 #define R5_OPEN_MASK	0x3fff	/* O_RDONLY .. O_NOTRAVERSE, as on Renku */
 
 
@@ -325,6 +326,8 @@ _kopen_query_(dev_t device, const char* query, uint32 flags, port_id port,
 {
 	if (query == NULL)
 		return B_BAD_VALUE;
+	if ((flags & R5_LIVE_QUERY) != 0)
+		r5_notify_target(port, token, 1, &port, &token);
 	return set_coe(_kern_open_query(device, query, strlen(query), flags,
 		port, token), coe);
 }
@@ -612,9 +615,8 @@ _krename_attr_(int fd, const char* oldName, const char* newName)
 //	#pragma mark - node monitor
 
 
-/*	Note: Renku's kernel sends node monitor and live query messages in
-	KMessage format, which R5's BLooper doesn't read. The calls work; the
-	messages don't arrive in a form R5 understands (see NOTES.md). */
+/*	Renku's kernel sends node monitor and live query messages in KMessage
+	format, which R5's BLooper doesn't read: notify.c translates them. */
 
 status_t
 _kstart_watching_vnode_(dev_t device, ino_t node, uint32 flags, port_id port,
@@ -624,6 +626,7 @@ _kstart_watching_vnode_(dev_t device, ino_t node, uint32 flags, port_id port,
 	   node -1/-1 and B_WATCH_MOUNT. */
 	if (device == -1 && node == -1)
 		flags |= R5_WATCH_MOUNT;
+	r5_notify_target(port, token, 1, &port, &token);
 	return _kern_start_watching(device, node, flags, port, token);
 }
 
@@ -631,6 +634,7 @@ _kstart_watching_vnode_(dev_t device, ino_t node, uint32 flags, port_id port,
 status_t
 _kstop_watching_vnode_(dev_t device, ino_t node, port_id port, int32 token)
 {
+	r5_notify_target(port, token, 0, &port, &token);
 	return _kern_stop_watching(device, node, port, token);
 }
 
@@ -638,6 +642,7 @@ _kstop_watching_vnode_(dev_t device, ino_t node, port_id port, int32 token)
 status_t
 _kstop_notifying_(port_id port, int32 token)
 {
+	r5_notify_target(port, token, 0, &port, &token);
 	return _kern_stop_notifying(port, token);
 }
 
