@@ -35,6 +35,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include "r5shim.h"
+
 
 extern char** environ;
 
@@ -648,6 +650,52 @@ r5_unmap_path(const char* path, char* buffer, size_t size)
 		}
 	}
 	return path;
+}
+
+
+/*!	getcwd() for R5 programs (R5 libbe uses it too): the same reverse map,
+	so the R5 shell and libbe see /boot/home rather than /boot/r5/home. */
+char*
+getcwd(char* buffer, size_t size)
+{
+	static char* (*real)(char*, size_t);
+	char path[B_PATH_NAME_LENGTH], mapped[B_PATH_NAME_LENGTH];
+	const char* result;
+	size_t length;
+
+	if (real == NULL)
+		real = (char* (*)(char*, size_t))dlsym(RTLD_NEXT, "getcwd");
+	if (real(path, sizeof(path)) == NULL)
+		return NULL;
+	result = r5_unmap_path(path, mapped, sizeof(mapped));
+	length = strlen(result) + 1;
+	if (buffer == NULL) {
+		if (size < length)
+			size = length;
+		buffer = malloc(size);
+		if (buffer == NULL) {
+			errno = ENOMEM;
+			return NULL;
+		}
+	} else if (size < length) {
+		errno = ERANGE;
+		return NULL;
+	}
+	memcpy(buffer, result, length);
+	return buffer;
+}
+
+
+/*!	chdir() maps R5 paths like open() does, so "cd /boot/home/x" in the R5
+	shell goes to R5_ROOT/home/x. */
+int
+chdir(const char* path)
+{
+	static int (*real)(const char*);
+	char buffer[B_PATH_NAME_LENGTH];
+	if (real == NULL)
+		real = (int (*)(const char*))dlsym(RTLD_NEXT, "chdir");
+	return real(r5_path(path, buffer, sizeof(buffer)));
 }
 
 
