@@ -176,7 +176,25 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   Add-on image names are now reported as R5 paths.
 - Killed media servers leave 0-byte settings files (MDefaultManager, ...), which media_server then
   reports as damaged; run-r5.sh should remove them before starting it.
-- R5's audio_server (old sound API) finds no /dev/audio/old device, says so and crashes on exit.
+- Recording: r5audio makes a second ring ("r5audio input ring") and, while the shim reads it (it
+  beats reader_alive), records Renku's default audio input with a BMediaRecorder (connected to the
+  input's free output, as Renku's SoundRecorder does; Connect(format) alone fails with "bad
+  destination"), converting to 44.1 kHz 16-bit stereo. The recorder delivers big chunks (96 kHz
+  input in QEMU), so the shim primes 2048 frames and skips a backlog over 8192.
+- R5's multi_audio add-on makes one mono endpoint per channel ("Input 1", "Input 2"), so R5 apps
+  record mono from one channel; R5's audio_server reads that mono data as its stereo ADC stream.
+- R5's audio_server (old sound API: BDACStream, BADCStream, BSubscriber) needs no /dev/audio/old:
+  without USE_OLD_AUDIO it is a media kit client ("Old Programs" in the mixer). It crashed in
+  ReadyToRun because libmedia creates BBufferStreams and their buffers with
+  create_area(B_ANY_KERNEL_ADDRESS) and hands the pointers to client teams. Those areas now come from
+  one pool that every R5 team maps at 0x60000000 (shim/karea.c).
+- Tested on r5as4: tests/r5oldtone.cpp (old API, 440 Hz, 5 s) 0 dropouts; with QEMU's hda-duplex
+  fed a 1 kHz tone from the host, tests/r5oldrec.cpp records 1000 Hz at unity level, 0 dropouts, and
+  the recording plays back in MediaPlayer. Media preferences: the Renku sound page (Setup, About)
+  works and a new default buffer size (512) is used after a restart.
+- Not working: SoundRecorder crashes as soon as the input is not silent: its level meter and scope
+  bitmaps (357x103 B_RGB32) come back with Bits() NULL and InitCheck 0x8000600e. MidiPlayer never
+  opens its window (its main thread waits forever after the synth starts).
 - Tested on r5as4 with AUDIO=wav: tests/r5tone.cpp at 440 Hz, 5 s, no dropouts, level 0.177 against
   0.250 for the same tone from a Renku program (R5's mixer is 3 dB lower); BeStartup.wav in
   MediaPlayer; beep; the Media preferences show "Renku sound"; SoundRecorder starts.

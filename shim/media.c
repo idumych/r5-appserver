@@ -6,11 +6,12 @@
  * multi_audio.media_addon finds at /dev/audio/multi/r5host/1 (a plain file
  * in R5_ROOT, made by r5setup; r5shim.c maps R5's /dev/audio there, so R5's
  * drivers never see Renku's devices). Its ioctls are answered here, in the
- * media_addon_server: 44.1 kHz 16-bit stereo playback, and a stereo input
- * that records silence, so R5 apps that need an input node start. Each
+ * media_addon_server: 44.1 kHz 16-bit stereo playback and recording. Each
  * buffer exchange hands the buffer R5 just filled to r5audio through a
- * shared ring (media/r5audio_shared.h) and waits one buffer's time, so
- * R5's node runs on real time. Without r5audio the sound is dropped.
+ * shared ring (media/r5audio_shared.h), fills the record buffer from
+ * r5audio's input ring (what Renku's default input records), and waits one
+ * buffer's time, so R5's node runs on real time. Without r5audio the sound
+ * is dropped and the input is silent.
  *
  * Ioctl codes and structures follow the multi_audio driver API that Be
  * published for driver writers (version 0x4502); the codes R5 uses were
@@ -189,9 +190,15 @@ static int32 sNext;
 static bigtime_t sNextTime;
 static bigtime_t sFramesPlayed;
 
-static r5audio_ring* sRing;
-static area_id sRingArea = -1;
-static bigtime_t sNextLookup;
+typedef struct shared_ring {
+	const char*		name;
+	r5audio_ring*	ring;
+	area_id			area;
+	bigtime_t		next_lookup;
+} shared_ring;
+
+static shared_ring sOutput = { R5AUDIO_AREA_NAME, NULL, -1, 0 };
+static shared_ring sInput = { R5AUDIO_INPUT_AREA_NAME, NULL, -1, 0 };
 
 
 static int
@@ -213,44 +220,50 @@ is_our_device(int fd)
 }
 
 
-/*!	Finds r5audio's ring; drops it when r5audio stopped beating. */
+static void
+drop(shared_ring* s)
+{
+	delete_area(s->area);
+	s->ring = NULL;
+	s->area = -1;
+}
+
+
+/*!	Finds one of r5audio's rings; drops it when r5audio stopped beating. */
 static r5audio_ring*
-ring(void)
+ring(shared_ring* s)
 {
 	bigtime_t now = system_time();
-	if (sRing != NULL && now / 1000000 - sRing->alive > 3) {
-		delete_area(sRingArea);
-		sRing = NULL;
-		sRingArea = -1;
-	}
-	if (sRing == NULL && now >= sNextLookup) {
-		area_id source = find_area(R5AUDIO_AREA_NAME);
+	if (s->ring != NULL && now / 1000000 - s->ring->alive > 3)
+		drop(s);
+	if (s->ring == NULL && now >= s->next_lookup) {
+		area_id source = find_area(s->name);
 		void* address;
-		sNextLookup = now + 1000000;
+		s->next_lookup = now + 1000000;
 		if (source >= 0) {
-			sRingArea = clone_area("r5audio ring (R5)", &address,
+			s->area = clone_area("r5audio ring (R5)", &address,
 				B_ANY_ADDRESS, B_READ_AREA | B_WRITE_AREA, source);
-			if (sRingArea >= 0) {
-				sRing = (r5audio_ring*)address;
-				fprintf(stderr, "r5shim: sound goes to r5audio\n");
-				if (sRing->magic != R5AUDIO_MAGIC
-					|| sRing->frames != R5AUDIO_FRAMES
-					|| now / 1000000 - sRing->alive > 3) {
-					delete_area(sRingArea);
-					sRing = NULL;
-					sRingArea = -1;
+			if (s->area >= 0) {
+				s->ring = (r5audio_ring*)address;
+				if (s->ring->magic != R5AUDIO_MAGIC
+					|| s->ring->frames != R5AUDIO_FRAMES
+					|| now / 1000000 - s->ring->alive > 3)
+					drop(s);
+				else {
+					fprintf(stderr, "r5shim: sound %s r5audio\n",
+						s == &sOutput ? "goes to" : "comes from");
 				}
 			}
 		}
 	}
-	return sRing;
+	return s->ring;
 }
 
 
 static void
 push(const int16* samples, int32 frames)
 {
-	r5audio_ring* r = ring();
+	r5audio_ring* r = ring(&sOutput);
 	int32 write, i;
 	if (r == NULL)
 		return;
@@ -263,6 +276,46 @@ push(const int16* samples, int32 frames)
 		r->data[at * 2 + 1] = samples[i * 2 + 1];
 	}
 	atomic_add((int32*)&r->write_pos, frames);
+}
+
+
+/*!	Fills one record buffer from r5audio's input ring, or with silence.
+	r5audio writes in its recorder's chunks (several of R5's buffers), so a
+	little is kept queued: after running dry, reading waits until
+	kInputPrime frames are there, and a backlog beyond kInputMax is
+	skipped, which keeps the delay short. */
+static void
+pull(int16* samples, int32 frames)
+{
+	static const int32 kInputPrime = 2048, kInputMax = 8192;
+	static int sPrimed;
+	r5audio_ring* r = ring(&sInput);
+	int32 read, queued, i;
+	if (r == NULL) {
+		memset(samples, 0, frames * CHANNELS * sizeof(int16));
+		return;
+	}
+	r->reader_alive = system_time() / 1000000;
+	read = r->read_pos;
+	queued = r->write_pos - read;
+	if (queued > kInputMax) {
+		read = r->write_pos - kInputPrime;
+		queued = kInputPrime;
+	}
+	if (queued >= kInputPrime)
+		sPrimed = 1;
+	if (!sPrimed || queued < frames) {
+		sPrimed = 0;
+		memset(samples, 0, frames * CHANNELS * sizeof(int16));
+		r->read_pos = read;
+		return;
+	}
+	for (i = 0; i < frames; i++) {
+		uint32 at = (uint32)(read + i) & (R5AUDIO_FRAMES - 1);
+		samples[i * 2] = r->data[at * 2];
+		samples[i * 2 + 1] = r->data[at * 2 + 1];
+	}
+	r->read_pos = read + frames;
 }
 
 
@@ -356,6 +409,7 @@ buffer_exchange(buffer_info* info)
 	}
 	memcpy(sCopies[played], sBuffers[played], size);
 	push(sBuffers[played], sFrames);
+	pull(sRecord[played], sFrames);
 	sNext = (played + 1) % sBufferCount;
 
 	if (sNextTime == 0 || sNextTime < system_time() - 100000)
