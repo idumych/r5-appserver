@@ -154,13 +154,15 @@ is_r5_host(const team_info* info)
 {
 	const char* name = strrchr(info->args, '/');
 	name = name != NULL ? name + 1 : info->args;
-	return strncmp(name, "r5host", 6) == 0
-		&& (name[6] == '\0' || name[6] == ' ');
+	if (strncmp(name, "r5host", 6) != 0 && strncmp(name, "r5audio", 7) != 0)
+		return false;
+	name += name[2] == 'h' ? 6 : 7;
+	return *name == '\0' || *name == ' ';
 }
 
 
 /*!	R5's shutdown: ends the R5 world, never Renku. Kills every team running
-	with this shim and the r5host window. On reboot, starts R5_BOOT (set by
+	with this shim, the r5host window and r5audio. On reboot, starts R5_BOOT (set by
 	run-r5.sh) again. Does not return.
 */
 status_t

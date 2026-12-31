@@ -3,7 +3,8 @@
 # Boots the R5 world in a Renku window, in the order of R5's Bootscript:
 # r5host (the window), app_server (waits for its "picasso" thread),
 # registrar ("_roster_thread_"), then input_server, which the app_server
-# launches itself ("_input_server_event_loop_"), Tracker and Deskbar.
+# launches itself ("_input_server_event_loop_"), media_server, Tracker and
+# Deskbar. r5audio plays the R5 world's sound.
 # Logs go to $LOG (default /tmp/r5).
 # usage: run-r5.sh [program...]  runs only these R5 programs (paths relative
 #                                 to R5_ROOT, e.g. beos/system/servers/registrar)
@@ -66,6 +67,9 @@ running "build/r5host" || {
 	nohup "$HERE/build/r5host" < /dev/null > "$LOG/r5host.log" 2>&1 &
 	sleep 2
 }
+# r5audio plays the R5 world's sound (shim/media.c) through Renku's.
+running "build/r5audio" ||
+	nohup "$HERE/build/r5audio" < /dev/null > "$LOG/r5audio.log" 2>&1 &
 
 if [ $# -gt 0 ]; then
 	for p in "$@"; do launch "$p"; sleep 2; done
@@ -83,6 +87,12 @@ until ps | grep -v grep | grep -q "$R5_ROOT/$SERVERS/input_server\|$SERVERS/inpu
 	[ $n -ge 30 ] && { echo "run-r5: no input_server" >&2; break; }
 	sleep 1; n=$((n + 1))
 done
+# R5's media servers save their settings when they quit. The R5 world is
+# killed instead, which leaves empty files media_server calls damaged.
+find "$R5_ROOT/home/config/settings/Media" -name 'M*Manager' -size 0 \
+	-exec rm {} + 2>/dev/null
+# media_server starts media_addon_server itself.
+launch $SERVERS/media_server
 launch beos/system/Tracker
 sleep 1
 launch beos/system/Deskbar
