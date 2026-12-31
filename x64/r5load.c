@@ -367,6 +367,81 @@ lookup_in(image* img, const char* name, uint32_t hash)
 
 /*!	R5's order: the image itself (DT_SYMBOLIC), then every image in load
 	order (the app, its libraries, add-ons), skipping self for COPY. */
+/* r5_override_symbol: names bound to generated stubs */
+#define MAX_OVERRIDES 128
+#define OVERRIDE_STUB 32
+static struct {
+	const char*	name;
+	uint32_t	number;
+	uint32_t	stub;
+} sOverrides[MAX_OVERRIDES];
+static int sOverrideCount;
+static uint32_t sOverridePage;
+
+
+void
+r5_override_symbol(const char* name, uint32_t number)
+{
+	for (int i = 0; i < sOverrideCount; i++) {
+		if (strcmp(sOverrides[i].name, name) == 0) {
+			sOverrides[i].number = number;
+			return;
+		}
+	}
+	if (sOverrideCount == MAX_OVERRIDES)
+		return;
+	sOverrides[sOverrideCount].name = strdup(name);
+	sOverrides[sOverrideCount].number = number;
+	sOverrides[sOverrideCount].stub = 0;
+	sOverrideCount++;
+}
+
+
+static uint32_t resolve(image* img, const char* name, int skipSelf,
+	int* found, image** where);
+
+
+/*!	The stub of override i, made on first use (libroot's _errnop must be
+	loaded by then: relocation runs after all images of a load are in). */
+static uint32_t
+override_stub(int i)
+{
+	if (sOverrides[i].stub != 0)
+		return sOverrides[i].stub;
+	if (sOverridePage == 0
+		&& r5_create_low_area("r5run overrides", 0x10000,
+			MAX_OVERRIDES * OVERRIDE_STUB,
+			B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA, &sOverridePage) < 0)
+		return 0;
+	int found;
+	uint32_t errnop = resolve(sImages[0], "_errnop", 1, &found, NULL);
+	uint32_t at = sOverridePage + i * OVERRIDE_STUB;
+	uint8_t* code = (uint8_t*)r5_ptr(at);
+	uint8_t stub[] = {
+		0xb8, 0, 0, 0, 0,	/* mov $number,%eax */
+		0xcd, 0x25,			/* int $0x25 */
+		0x85, 0xd2,			/* test %edx,%edx */
+		0x75, 0x01,			/* jnz 1f */
+		0xc3,				/* ret */
+		0x50,				/* 1: push %eax */
+		0x52,				/* push %edx */
+		0xe8, 0, 0, 0, 0,	/* call _errnop */
+		0x5a,				/* pop %edx */
+		0x89, 0x10,			/* mov %edx,(%eax) */
+		0x58,				/* pop %eax */
+		0xc3				/* ret */
+	};
+	memcpy(stub + 1, &sOverrides[i].number, 4);
+	uint32_t relative = errnop - (at + 19);
+	memcpy(stub + 15, &relative, 4);
+	if (!found)	/* no errno to set: drop the errno path */
+		stub[9] = 0xeb, stub[10] = 0x00;	/* jmp to the ret */
+	memcpy(code, stub, sizeof(stub));
+	sOverrides[i].stub = at;
+	return at;
+}
+
+
 /*!	Whether the executable has an R_386_COPY relocation for name: then
 	every reference anywhere (libroot's own GOT for environ, libbe's for
 	be_app...) must use the executable's copy, not the library's
@@ -398,6 +473,17 @@ resolve(image* img, const char* name, int skipSelf, int* found,
 	uint32_t hash = elf_hash(name);
 	Elf32_Sym* sym;
 	uint32_t copy;
+	for (int i = 0; i < sOverrideCount; i++) {
+		if (strcmp(sOverrides[i].name, name) == 0) {
+			uint32_t stub = override_stub(i);
+			if (stub != 0) {
+				*found = 1;
+				if (where)
+					*where = img;
+				return stub;
+			}
+		}
+	}
 	if (!skipSelf && copied_by_app(name, &copy)) {
 		*found = 1;
 		if (where)

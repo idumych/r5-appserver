@@ -29,6 +29,12 @@ r5_register_table(void)
 }
 
 
+__attribute__((weak)) void
+r5_register_net(void)
+{
+}
+
+
 /*!	Copies strings into low memory as an R5 char* array. */
 static uint32_t
 copy_vector(char** strings, int count, uint32_t* cursor)
@@ -66,6 +72,7 @@ main(int argc, char** argv)
 	}
 	r5_register_stubs();
 	r5_register_table();
+	r5_register_net();
 
 	if (strcmp(program, "--selftest-fast") == 0)
 		r5_selftest_fast(argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0)

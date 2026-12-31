@@ -40,6 +40,16 @@ typedef void (*r5_syscall_fn)(r5_call* call);
 void r5_register_syscall(uint32_t number, const char* name, int nargs,
 	r5_syscall_fn fn);
 void r5_register_table(void);	/* weak; provided by r5sys_table.c */
+
+/*!	Binds every relocation of any R5 image that resolves name (a libnet
+	function, say) to a stub r5run generates below 4 GB:
+	`mov $number,%eax; int $0x25`, then if the call left %edx != 0, R5's
+	errno (*_errnop()) = %edx; returns %eax. Call before loading: from
+	r5_register_net() (weak; x64/r5net.c), which r5run calls right after
+	r5_register_table(). Calls a library bound to its own functions at
+	link time have no relocation and aren't redirected. */
+void r5_override_symbol(const char* name, uint32_t number);
+void r5_register_net(void);
 const char* r5_syscall_name(uint32_t number);
 
 static inline void* r5_ptr(uint32_t addr) { return (void*)(uintptr_t)addr; }
