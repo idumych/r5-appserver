@@ -257,20 +257,30 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   entry goes within about 25 s. Windows that stay are the deadlock above, not missing cleanup.
 
 ## Bundled apps and preferences (shim/apps.c; tested on r5as)
+Preference changes stay in R5's home/config/settings: after all the tests below, nothing in Renku's
+/boot/home/config/settings or /boot/system/settings was newer than a marker file made before them.
 | App | State | Notes / cause |
 |---|---|---|
 | Tracker | works | Crashed seconds after start in DeviceList::ScanDirectory (automounter): Renku's B_GET_GEOMETRY (24 bytes) and B_GET_PARTITION_INFO (adds physical_block_size) wrote past R5's structs and smashed the stack. apps.c converts both. |
 | Terminal | works (partly) | /dev/pt and /dev/tt are the same on Renku. `/bin/sh -login` is now R5's bash 2.03 with R5's /etc/profile: "/bin/x" and "/etc/x" map to R5's file when R5 has one. Typing, ls, ps work. Ctrl+C, echo, backspace, `stty -a` and `stty size` after a resize work (shim/tty.c, "Terminal and tty"). |
 | StyledEdit | works | Typing, menus, Save As panel, file plus R5 attributes (styles, wrap, be:encoding, BEOS:TYPE). The panel opens in the launch cwd (/boot/r5 from run-r5.sh). |
 | ShowImage | works | PNG through R5's PNGTranslator (no GIF translator in R5). |
-| NetPositive | works | Start page, then http://example.com loads and draws (several windows, one team). Once, a URL typed 2 s after launch, during the start page load, hung the window in BBitmap::AddChild -> view_builder -> sread with the app_server's threads idle in sread2 and both session ports empty (the server never sent the reply); 3 more tries did not reproduce it. HTTPS is not expected to work. |
+| NetPositive | works | Start page, then http://example.com loads and draws (several windows, one team). Once, a URL typed 2 s after launch, during the start page load, hung the window in BBitmap::AddChild -> view_builder -> sread with the app_server's threads idle in sread2 and both session ports empty (the server never sent the reply); 20 scripted rounds of the same (type the URL 2 s after launch, check every thread for view_builder) did not reproduce it. HTTPS is not expected to work. |
 | Pulse | works | Shows 4 CPUs with load. |
-| DiskProbe | starts | Device/file chooser shows /dev/disk/scsi/2/0/0/0; probing not tested. |
+| DiskProbe | works | Probes /dev/disk/scsi/2/0/0/0 read-only: a disk device an R5 program opens for writing is reopened read-only by open() and refused (B_READ_ONLY_DEVICE) by _kopen_/_kopen_vn_ (apps.c r5_is_written_disk), so R5 never writes Renku's disks; pwrite on it fails. Files: edits a byte and saves. |
 | Time | works | Needed _kget_rtc_info_, _kget_tzfilename_, _kset_tzfilename_ (from Time's call sites). The R5 world keeps its own time zone in home/config/settings/r5shim_timezone; set_timezone and stime never touch Renku's zone or clock. The year shows 2010 (R5's date control). |
-| Fonts, Menu, Keymap, Mouse, Backgrounds | start | Windows draw fully; settings changes not tested. |
-| Screen, ScrollBar, Workspaces, Keyboard, DataTranslations, FileTypes | start | Windows draw fully (DataTranslations lists R5's translators); settings changes not tested. Screen only changes the R5 mode, which r5host follows (r5host commit 0842f6b); Renku's mode is never set. |
+| Fonts | works | Applies when its window closes (FontPanel::QuitRequested calls Apply), so killing it loses the change; then new apps use the font (StyledEdit at 12 pt). Font_Settings gets mode 0000: Fonts calls creat(path, 2), an R5 bug, harmless as uid 0. |
+| Menu | works | Changes apply at once (Always Show Triggers underlines in all menus). |
+| Keymap | works | Azerty applies to typing in the R5 world; only R5's home/config/settings/Key_map changes, Renku's Key_map stays the same (md5). |
+| Mouse | works | Settings go to R5's Mouse_settings. Speed and acceleration don't move our pointer: r5host_input sends absolute positions (cursor at the expected spot with Speed at Fast). |
+| Backgrounds | partly | Colour applies to the R5 desktop at once. The image chooser lists folders but no images: its ImageFilter (BTranslatorRoster::Identify, group 'bits') opens the PNGs and rejects them, while ShowImage reads the same files. Cause not found yet. |
+| ScrollBar | works | New scroll bars take the style (single arrows in a new StyledEdit window); existing ones keep theirs. |
+| Workspaces | broken | Draws, but switching does nothing (a click on another workspace, or Alt+F2); nothing logged. The switch goes through the app_server and r5host.accelerant: not investigated. |
+| Keyboard | works | Repeat rate and delay saved in R5's Keyboard_settings. |
+| DataTranslations | works | Lists R5's translators; their settings views load (PNG interlacing). |
+| FileTypes, Screen | start | Windows draw fully; settings changes not tested. Screen only changes the R5 mode, which r5host follows (r5host commit 0842f6b); Renku's mode is never set. |
 | Network (pref) | broken | Imports _netconfig_set, _net_settings_open, _net_settings_save (R5 libnet private). Leave it: Renku does networking. |
-| PoorMan | broken | Imports _start_thread. |
+| PoorMan | works | Needed R5 libnet's _start_thread (apps.c: spawn and resume at priority 10, like R5's pool). Serves /boot/home/public_html: wget http://127.0.0.1/ on Renku gets the page. |
 | MediaPlayer, SoundRecorder | see Sound | media_server and r5audio (media agent). |
 | CodyCam | skipped | |
 | Chart (demo) | works | In a window with Display: DrawBitmap, 60 frames/s (work/demo-chart.png). DirectWindow is greyed out: r5host.accelerant offers no direct mode. FullScreen / Auto demo shows a black screen. |
