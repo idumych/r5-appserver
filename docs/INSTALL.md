@@ -50,4 +50,9 @@ the copy, e.g. to install a newly built shim.
     sh run-r5.sh      # the R5 desktop opens in a Renku window
     sh stop-r5.sh
 
-The first start takes longer: R5's app_server scans its fonts.
+The desktop (Tracker icons, Deskbar) is up about 6 seconds after
+`run-r5.sh` starts, the first time and after.
+
+Keyboard and mouse need `build/r5host_input`; if build.sh did not make
+it, r5setup warns and R5 runs without input. After building it, run
+`build/r5setup` again (no source needed).

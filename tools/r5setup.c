@@ -698,6 +698,11 @@ install_input(void)
 	}
 	snprintf(from, sizeof(from), "%s/r5host_input", gBuild);
 	snprintf(to, sizeof(to), "%s/r5host_input", devices);
+	if (!exists(from)) {
+		step("R5 input devices moved to devices.r5; WARNING: no %s, so "
+			"R5 gets no keyboard or mouse", from);
+		return;
+	}
 	copy_file(from, to);
 	step("R5 input devices moved to devices.r5; installed r5host_input");
 }
