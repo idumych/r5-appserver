@@ -269,6 +269,29 @@ __asm__(".globl stat\n.set stat, r5shim_stat\n"
 MAPPED1(int, access, int)
 MAPPED1(int, mkdir, mode_t)
 MAPPED1(int, mkfifo, mode_t)
+MAPPED1(long, pathconf, int)
+
+
+/*!	The generated name goes back into the caller's template: its last six
+	characters, which are the same in the mapped path. */
+int
+mkstemp(char* template)
+{
+	static int (*real)(char*);
+	char buffer[B_PATH_NAME_LENGTH];
+	const char* path = r5_path(template, buffer, sizeof(buffer));
+	size_t length;
+	int fd;
+	if (real == NULL)
+		real = (int (*)(char*))next("mkstemp");
+	if (path == template)
+		return real(template);
+	fd = real(buffer);
+	length = strlen(template);
+	if (fd >= 0 && length >= 6 && strlen(buffer) >= 6)
+		memcpy(template + length - 6, buffer + strlen(buffer) - 6, 6);
+	return fd;
+}
 
 
 /*	More path calls R5 programs import. Unmapped, they reached Renku's
