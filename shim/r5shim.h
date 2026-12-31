@@ -20,6 +20,16 @@ void r5_notify_target(port_id port, int32 token, int create,
 	(kernel.c). */
 const char* r5_unmap_path(const char* path, char* buffer, size_t size);
 
+/*!	Renku's system files (/boot/system, the /boot root) are read-only to
+	R5 (kernel.c): whether an entry or an fd is one of them, remembering
+	fds, logging a refusal (returns B_NOT_ALLOWED), R5's own volumes. */
+int r5_protected_entry(int fd, const char* path);
+int r5_protected_ref(dev_t device, ino_t directory);
+void r5_set_protected_fd(int fd, int protect);
+int r5_protected_fd(int fd);
+status_t r5_refuse_write(const char* what, const char* path);
+int r5_own_volume(dev_t device);
+
 /*!	Converts device ioctls whose structures differ on Renku (apps.c):
 	returns 1 with the result in *result, else 0. */
 int r5_convert_ioctl(int fd, unsigned long op, void* buffer,

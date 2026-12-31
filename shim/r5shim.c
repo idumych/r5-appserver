@@ -127,6 +127,28 @@ next(const char* name)
 
 static int sGraphicsFD = -1;
 
+static int in_renku_image(void* address);
+
+
+/*!	Refuses a write to Renku's system files (kernel.c): -1 and errno, or
+	0. Renku's own libraries in R5 programs (libnetwork's settings) may. */
+static int
+write_refused(const char* what, const char* path, void* caller)
+{
+	if (path == NULL || in_renku_image(caller)
+		|| !r5_protected_entry(-1, path))
+		return 0;
+	errno = r5_refuse_write(what, path);
+	return -1;
+}
+
+
+static int
+fopen_writes(const char* mode)
+{
+	return mode != NULL && (mode[0] != 'r' || strchr(mode, '+') != NULL);
+}
+
 
 int
 open(const char* path, int flags, ...)
@@ -145,6 +167,9 @@ open(const char* path, int flags, ...)
 	}
 	if (real == NULL)
 		real = (int (*)(const char*, int, ...))next("open");
+	if (((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)) != 0)
+		&& write_refused("open", mapped, __builtin_return_address(0)))
+		return -1;
 
 	fd = real(mapped, flags, mode);
 	if (fd >= 0 && r5_is_written_disk(fd)) {
@@ -266,9 +291,23 @@ MAPPED_STAT(stat)
 MAPPED_STAT(lstat)
 __asm__(".globl stat\n.set stat, r5shim_stat\n"
 	".globl lstat\n.set lstat, r5shim_lstat\n");
+/*	The same, for calls that write: refused for Renku's system files. */
+#define WRITE1(ret, name, type1)								\
+	ret name(const char* path, type1 a)							\
+	{															\
+		static ret (*real)(const char*, type1);					\
+		char buffer[B_PATH_NAME_LENGTH];						\
+		if (real == NULL)										\
+			real = (ret (*)(const char*, type1))next(#name);	\
+		path = r5_path(path, buffer, sizeof(buffer));			\
+		if (write_refused(#name, path, __builtin_return_address(0)))	\
+			return -1;											\
+		return real(path, a);									\
+	}
+
 MAPPED1(int, access, int)
-MAPPED1(int, mkdir, mode_t)
-MAPPED1(int, mkfifo, mode_t)
+WRITE1(int, mkdir, mode_t)
+WRITE1(int, mkfifo, mode_t)
 MAPPED1(long, pathconf, int)
 
 
@@ -284,6 +323,8 @@ mkstemp(char* template)
 	int fd;
 	if (real == NULL)
 		real = (int (*)(char*))next("mkstemp");
+	if (write_refused("mkstemp", path, __builtin_return_address(0)))
+		return -1;
 	if (path == template)
 		return real(template);
 	fd = real(buffer);
@@ -307,8 +348,22 @@ mkstemp(char* template)
 		return real(r5_path(path, buffer, sizeof(buffer)));		\
 	}
 
-MAPPED0(int, rmdir)
-MAPPED0(int, remove)
+#define WRITE0(ret, name)										\
+	ret name(const char* path)									\
+	{															\
+		static ret (*real)(const char*);						\
+		char buffer[B_PATH_NAME_LENGTH];						\
+		if (real == NULL)										\
+			real = (ret (*)(const char*))next(#name);			\
+		path = r5_path(path, buffer, sizeof(buffer));			\
+		if (write_refused(#name, path, __builtin_return_address(0)))	\
+			return -1;											\
+		return real(path);										\
+	}
+
+WRITE0(int, rmdir)
+WRITE0(int, remove)
+WRITE0(int, unlink)
 MAPPED0(dev_t, dev_for_path)
 
 
@@ -326,7 +381,10 @@ mknod(const char* path, mode_t mode, dev_t device)
 	char buffer[B_PATH_NAME_LENGTH];
 	if (real == NULL)
 		real = (int (*)(const char*, mode_t, dev_t))next("mknod");
-	return real(r5_path(path, buffer, sizeof(buffer)), mode, device);
+	path = r5_path(path, buffer, sizeof(buffer));
+	if (write_refused("mknod", path, __builtin_return_address(0)))
+		return -1;
+	return real(path, mode, device);
 }
 
 
@@ -337,8 +395,10 @@ link(const char* from, const char* to)
 	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
 	if (real == NULL)
 		real = (int (*)(const char*, const char*))next("link");
-	return real(r5_path(from, buffer1, sizeof(buffer1)),
-		r5_path(to, buffer2, sizeof(buffer2)));
+	to = r5_path(to, buffer2, sizeof(buffer2));
+	if (write_refused("link", to, __builtin_return_address(0)))
+		return -1;
+	return real(r5_path(from, buffer1, sizeof(buffer1)), to);
 }
 
 
@@ -362,6 +422,9 @@ fopen(const char* path, const char* mode)
 	if (real == NULL)
 		real = (FILE* (*)(const char*, const char*))next("fopen");
 	path = r5_path(path, buffer, sizeof(buffer));
+	if (fopen_writes(mode)
+		&& write_refused("fopen", path, __builtin_return_address(0)))
+		return NULL;
 	file = real(path, mode);
 	/* Renku's fopen() doesn't come through open() above. */
 	if (file != NULL && r5_is_written_disk(fileno(file))) {
@@ -381,21 +444,13 @@ freopen(const char* path, const char* mode, FILE* stream)
 	if (real == NULL)
 		real = (FILE* (*)(const char*, const char*, FILE*))next("freopen");
 	path = r5_path(path, buffer, sizeof(buffer));
+	if (fopen_writes(mode)
+		&& write_refused("freopen", path, __builtin_return_address(0)))
+		return NULL;
 	file = real(path, mode, stream);
 	if (file != NULL && path != NULL && r5_is_written_disk(fileno(file)))
 		file = real(path, "r", file);
 	return file;
-}
-
-
-int
-unlink(const char* path)
-{
-	static int (*real)(const char*);
-	char buffer[B_PATH_NAME_LENGTH];
-	if (real == NULL)
-		real = (int (*)(const char*))next("unlink");
-	return real(r5_path(path, buffer, sizeof(buffer)));
 }
 
 
@@ -406,8 +461,12 @@ rename(const char* from, const char* to)
 	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
 	if (real == NULL)
 		real = (int (*)(const char*, const char*))next("rename");
-	return real(r5_path(from, buffer1, sizeof(buffer1)),
-		r5_path(to, buffer2, sizeof(buffer2)));
+	from = r5_path(from, buffer1, sizeof(buffer1));
+	to = r5_path(to, buffer2, sizeof(buffer2));
+	if (write_refused("rename", from, __builtin_return_address(0))
+		|| write_refused("rename to", to, __builtin_return_address(0)))
+		return -1;
+	return real(from, to);
 }
 
 

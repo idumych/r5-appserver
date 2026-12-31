@@ -46,11 +46,23 @@ Goal 1, the whole R5 desktop in a window:
   Renku's default input (mono, one channel, as R5 does with such cards);
   SoundRecorder records and plays back.
 - Rough edges: Tracker's Alt+E (Edit Name) does nothing (the File menu
-  item works); R5 sees Renku's whole boot disk (read-only); `uname` in R5's
+  item works); `uname` in R5's
   Terminal says Haiku. The other R5 servers (net, print, mail) are not
   started.
 - Only the BeOS 5.0.3 x86 app_server is known to the patch table;
   r5setup refuses any other.
+
+## What R5 programs may change
+
+R5 programs work in their own tree (`/boot/r5`: R5's `/boot/home`,
+`/boot/beos`, ...) and may read all of Renku's files. They may not write,
+rename or delete anything in `/boot/system` (settings and non-packaged
+included) or in the `/boot` root, nor rename a volume. Other volumes are
+the user's data: R5's Tracker manages them like any file manager. R5 can't
+kill, signal, suspend or reprioritize Renku programs, delete their ports
+or semaphores, mount or unmount volumes, set Renku's clock, or write to
+disk devices. Details: the "R5 programs and Renku's files" section of
+[NOTES.md](NOTES.md).
 
 Goal 2, R5 apps as seamless windows on the Renku desktop, comes later.
 

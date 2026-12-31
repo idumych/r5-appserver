@@ -18,6 +18,7 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -231,6 +232,14 @@ map_at(int* fd, const char* path, char* buffer, size_t size)
 
 
 static int
+writes(int openMode)
+{
+	return (openMode & O_ACCMODE) != O_RDONLY
+		|| (openMode & (O_CREAT | O_TRUNC)) != 0;
+}
+
+
+static int
 set_coe(int fd, int coe)
 {
 	if (fd >= 0)
@@ -268,7 +277,7 @@ int
 _kopen_(int fd, const char* path, int openMode, int perms, int coe)
 {
 	char buffer[B_PATH_NAME_LENGTH];
-	int result;
+	int result, protect;
 
 	openMode &= R5_OPEN_MASK;
 	if (path == NULL) {
@@ -277,11 +286,17 @@ _kopen_(int fd, const char* path, int openMode, int perms, int coe)
 		status_t status = _kern_read_stat(fd, NULL, false, &st, sizeof(st));
 		if (status != B_OK)
 			return status;
-		return set_coe(S_ISDIR(st.st_mode)
+		result = set_coe(S_ISDIR(st.st_mode)
 			? _kern_open_dir(fd, NULL) : _kern_dup(fd), coe);
+		r5_set_protected_fd(result, r5_protected_fd(fd));
+		return result;
 	}
 	path = map_at(&fd, path, buffer, sizeof(buffer));
+	protect = r5_protected_entry(fd, path);
+	if (protect && writes(openMode))
+		return r5_refuse_write("open", path);
 	result = finish_open(_kern_open(fd, path, openMode, perms), coe);
+	r5_set_protected_fd(result, protect);
 	trace("_kopen_ %d %s %#x %#o -> %d", fd, path, openMode, perms, result);
 	return result;
 }
@@ -300,8 +315,15 @@ _kopen_vn_(dev_t device, ino_t node, const char* name, int openMode, int coe)
 		return finish_open(_kern_open(-1, r5_path(full, buffer,
 			sizeof(buffer)), openMode, 0), coe);
 	}
-	return finish_open(_kern_open_entry_ref(device, node, name, openMode, 0),
-		coe);
+	{
+		int protect = r5_protected_ref(device, node), result;
+		if (protect && writes(openMode))
+			return r5_refuse_write("open", name);
+		result = finish_open(_kern_open_entry_ref(device, node, name,
+			openMode, 0), coe);
+		r5_set_protected_fd(result, protect);
+		return result;
+	}
 }
 
 
@@ -337,7 +359,7 @@ _kopen_query_(dev_t device, const char* query, uint32 flags, port_id port,
 }
 
 
-status_t _kclose_(int fd) { return _kern_close(fd); }
+status_t _kclose_(int fd) { r5_set_protected_fd(fd, 0); return _kern_close(fd); }
 status_t _kclosedir_(int fd) { return _kern_close(fd); }
 status_t _kclose_attr_dir_(int fd) { return _kern_close(fd); }
 status_t _kclose_query_(int fd) { return _kern_close(fd); }
@@ -429,6 +451,8 @@ _kmkdir_(int fd, const char* path, int perms)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
+	if (r5_protected_entry(fd, path))
+		return r5_refuse_write("mkdir", path);
 	return _kern_create_dir(fd, path, perms);
 }
 
@@ -438,6 +462,8 @@ _krmdir_(int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
+	if (r5_protected_entry(fd, path))
+		return r5_refuse_write("rmdir", path);
 	return _kern_remove_dir(fd, path);
 }
 
@@ -447,6 +473,8 @@ _kunlink_(int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
+	if (r5_protected_entry(fd, path))
+		return r5_refuse_write("unlink", path);
 	return _kern_unlink(fd, path);
 }
 
@@ -457,6 +485,10 @@ _krename_(int oldFD, const char* oldPath, int newFD, const char* newPath)
 	char buffer1[B_PATH_NAME_LENGTH], buffer2[B_PATH_NAME_LENGTH];
 	oldPath = map_at(&oldFD, oldPath, buffer1, sizeof(buffer1));
 	newPath = map_at(&newFD, newPath, buffer2, sizeof(buffer2));
+	if (r5_protected_entry(oldFD, oldPath))
+		return r5_refuse_write("rename", oldPath);
+	if (r5_protected_entry(newFD, newPath))
+		return r5_refuse_write("rename to", newPath);
 	return _kern_rename(oldFD, oldPath, newFD, newPath);
 }
 
@@ -485,6 +517,8 @@ _ksymlink_(const char* toPath, int fd, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH], target[B_PATH_NAME_LENGTH];
 	path = map_at(&fd, path, buffer, sizeof(buffer));
+	if (r5_protected_entry(fd, path))
+		return r5_refuse_write("symlink", path);
 	return _kern_create_symlink(fd, path, r5_path(toPath, target,
 		sizeof(target)), S_IRWXU | S_IRWXG | S_IRWXO);
 }
@@ -530,6 +564,8 @@ _kwstat_(int fd, const char* path, const r5_stat* r5, int mask, int traverse)
 	struct stat st;
 	path = map_at(&fd, path, buffer, sizeof(buffer));
 	trace("_kwstat_ %d %s mask %#x mode %#o", fd, path, mask, r5->st_mode);
+	if (r5_protected_entry(fd, path))
+		return r5_refuse_write("wstat", path);
 	from_r5(r5, &st);
 	return _kern_write_stat(fd, path, (traverse & 0xff) != 0, &st,
 		sizeof(st), mask);
@@ -569,9 +605,12 @@ _kstatfs_(dev_t device, int32* cookie, int fd, const char* path,
 }
 
 
+/*!	Renaming a volume: only one of the R5 world's own. */
 status_t
 _kwfsstat_(dev_t device, const struct fs_info* info, int mask)
 {
+	if (!r5_own_volume(device))
+		return r5_refuse_write("renaming volume", info->volume_name);
 	return _kern_write_fs_info(device, info, mask);
 }
 
@@ -592,6 +631,8 @@ ssize_t
 _kwrite_attr_(int fd, const char* name, uint32 type, off_t pos,
 	const void* buffer, size_t count)
 {
+	if (r5_protected_fd(fd))
+		return r5_refuse_write("write_attr", name);
 	return _kern_write_attr(fd, name, type, pos, buffer, count);
 }
 
@@ -606,6 +647,8 @@ _kstat_attr_(int fd, const char* name, struct attr_info* info)
 status_t
 _kremove_attr_(int fd, const char* name)
 {
+	if (r5_protected_fd(fd))
+		return r5_refuse_write("remove_attr", name);
 	return _kern_remove_attr(fd, name);
 }
 
@@ -617,7 +660,10 @@ _krename_attr_(int fd, const char* oldName, const char* newName)
 	struct attr_info info;
 	ssize_t length;
 	void* data;
-	status_t status = _kern_rename_attr(fd, oldName, fd, newName);
+	status_t status;
+	if (r5_protected_fd(fd))
+		return r5_refuse_write("rename_attr", oldName);
+	status = _kern_rename_attr(fd, oldName, fd, newName);
 	if (status != B_NOT_SUPPORTED)
 		return status;
 
@@ -678,6 +724,15 @@ _kstop_notifying_(port_id port, int32 token)
 
 
 
+/*!	A refused POSIX call: -1 with errno. */
+static int
+refused(const char* what, const char* path)
+{
+	errno = r5_refuse_write(what, path);
+	return -1;
+}
+
+
 #define NEXT(name) \
 	static void* sReal; \
 	if (sReal == NULL) \
@@ -689,8 +744,10 @@ chmod(const char* path, mode_t mode)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	NEXT("chmod");
-	return ((int (*)(const char*, mode_t))sReal)(
-		r5_path(path, buffer, sizeof(buffer)), mode);
+	path = r5_path(path, buffer, sizeof(buffer));
+	if (r5_protected_entry(-1, path))
+		return refused("chmod", path);
+	return ((int (*)(const char*, mode_t))sReal)(path, mode);
 }
 
 
@@ -699,8 +756,10 @@ chown(const char* path, uid_t owner, gid_t group)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	NEXT("chown");
-	return ((int (*)(const char*, uid_t, gid_t))sReal)(
-		r5_path(path, buffer, sizeof(buffer)), owner, group);
+	path = r5_path(path, buffer, sizeof(buffer));
+	if (r5_protected_entry(-1, path))
+		return refused("chown", path);
+	return ((int (*)(const char*, uid_t, gid_t))sReal)(path, owner, group);
 }
 
 
@@ -709,8 +768,10 @@ utime(const char* path, const struct utimbuf* times)
 {
 	char buffer[B_PATH_NAME_LENGTH];
 	NEXT("utime");
-	return ((int (*)(const char*, const struct utimbuf*))sReal)(
-		r5_path(path, buffer, sizeof(buffer)), times);
+	path = r5_path(path, buffer, sizeof(buffer));
+	if (r5_protected_entry(-1, path))
+		return refused("utime", path);
+	return ((int (*)(const char*, const struct utimbuf*))sReal)(path, times);
 }
 
 
@@ -734,7 +795,9 @@ symlink(const char* toPath, const char* path)
 {
 	char buffer[B_PATH_NAME_LENGTH], target[B_PATH_NAME_LENGTH];
 	NEXT("symlink");
+	path = r5_path(path, buffer, sizeof(buffer));
+	if (r5_protected_entry(-1, path))
+		return refused("symlink", path);
 	return ((int (*)(const char*, const char*))sReal)(
-		r5_path(toPath, target, sizeof(target)),
-		r5_path(path, buffer, sizeof(buffer)));
+		r5_path(toPath, target, sizeof(target)), path);
 }

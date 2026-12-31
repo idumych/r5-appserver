@@ -423,3 +423,18 @@ From R5's Terminal, stty, sh and telnet binaries:
   input port gave 11 characters). Renku itself doesn't repeat keys held through QEMU (QMP
   key-down, 2 s, key-up gives one character in Renku's Terminal too: QEMU's PS/2 has no
   typematic), so a real held key couldn't be tested here.
+
+## R5 programs and Renku's files (shim/kernel.c, r5shim.c, vfs.c)
+- The default: R5 reads every Renku file, but write, rename and delete are refused in /boot/system
+  (settings and non-packaged included) and in the /boot root itself (B_NOT_ALLOWED / EPERM; the first
+  5 refusals per program are logged). _kwfsstat_ renames only a volume mounted at R5_ROOT. Other
+  volumes stay open to R5's Tracker. To change it: protected_dir() and r5_own_volume() in kernel.c.
+- The check asks the kernel where the entry's directory is (_kern_open_dir, then
+  _kern_entry_ref_to_path), so "..", links and fd-relative paths count. Covered: open (write modes),
+  fopen/freopen, creat, unlink, remove, rename, mkdir, rmdir, link, symlink, mkfifo, mknod, mkstemp,
+  chmod, chown, utime, and R5 libbe's _kopen_, _kopen_vn_, _kmkdir_, _krmdir_, _kunlink_, _krename_,
+  _ksymlink_, _kwstat_. fds R5 libbe opens on protected files are remembered (up to fd 1024), so
+  attribute writes through them are refused too. Renku libraries inside R5 programs (libnetwork) are
+  exempt in the POSIX calls.
+- R5's Tracker shows "Sorry, could not create a new folder." in /boot/system/settings; browsing works.
+- system, popen and exec[lv]p? run through the shim's execve: "/bin/sh" is R5's bash 2.03.
