@@ -318,3 +318,28 @@ saw R5's /boot/home.
   connect. Fixed in 6a24720 (receivers are skipped). For kernel stacks, use KDL over QEMU
   (alt-sysrq-d, `sc THREAD`, `co`; the output lands in the VM's serial.log).
 
+
+## BDirectWindow and full screen (accelerant/r5host.c, host/r5host.cpp; tested on r5as2)
+- Direct mode gate: libgame's `BDirectWindow::SupportsWindowMode` sends app_server command 0xf2c and
+  reads bit 0 of the reply. The app_server sets it only if the accelerant gave B_SET_CURSOR_SHAPE,
+  B_MOVE_CURSOR and B_SHOW_CURSOR (BGraphicDevice +0x9c/+0xa0/+0xa4, hooks 0x200-0x202) and the mode
+  flags have B_HARDWARE_CURSOR (0x8). Frame buffer config and B_PARALLEL_ACCESS were already there.
+- Hardware cursor: the accelerant keeps shape and visibility in the shared area (cursor_serial);
+  r5host turns it into a BCursor over its view (R5 masks: AND 1 = transparent, XOR 1 = black).
+  Position is the real pointer's, so move_cursor is empty. R5 no longer draws the cursor into the
+  frame buffer.
+- Client pointer: the app_server passes its own frame buffer address to BDirectWindow
+  (`InitData` clones the app_server's info area) and BWindowScreen clients. On R5 that was a kernel
+  address. libr5shim (kernel.c, map_frame_buffer) clones r5host's area at R5HOST_FB_BASE 0x6c000000
+  in every R5 team and the accelerant uses that mapping, so the address is valid everywhere.
+- Colour spaces: modes are offered in B_RGB32, B_RGB16, B_RGB15 and B_CMAP8. set_indexed_colors
+  fills the shared palette; r5host keeps a copy of the last raw frame and converts only changed rows.
+  Only R5's mode changes (r5host resizes its window); Renku's real mode never does.
+- Results: Chart DirectWindow 60 fps at ~1.3% CPU; Chart FullScreen and Auto demo draw (they use
+  BDirectWindow::SetFullScreen, not BWindowScreen); tests/r5screen.cpp (BWindowScreen, built with
+  Renku headers, so it builds R5's object in a buffer and calls it non-virtually) works in 32 and 8
+  bits, and the desktop comes back at 1024x768. No deadlock seen in this round (after ee28943).
+- Not done: move_display_area only accepts (0,0), and virtual size equals the display size, so
+  games that page-flip with MoveDisplayArea (virtual height 2x) will fail to set their mode.
+- debugger() called by R5 code (libmidi2) now writes /tmp/r5/crash-<program>-<team>.log and ends
+  the team, as R5's debug_server did without a debugger; run-r5.sh starts midi_server.
