@@ -336,7 +336,18 @@ host_thread_entry(void* data)
 {
 	thread_start start = *(thread_start*)data;
 	free(data);
+	/* We were spawned from inside a trap handler, which blocks SIGILL: a
+	   new thread inherits that mask, and a blocked SIGILL would make the
+	   first int $0x25 fault forever. R5 threads start with no signals
+	   blocked. */
+	sigset_t none;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
 	become_r5_thread(start.thread);
+	if (r5_trace_calls)
+		fprintf(stderr, "[%d] enters 32-bit code at %#x, esp %#x, fs %#x\n",
+			(int)find_thread(NULL), start.entry, start.esp,
+			tls_selector(start.thread->slot));
 	r5_enter32(start.entry, start.esp, tls_selector(start.thread->slot));
 	return 0;
 }
@@ -428,17 +439,16 @@ r5_fork_child(void)
 static const char* sProgram = "r5";
 
 
-void
-r5_crash(const char* why, void* opaque)
+static int
+describe_context(char* text, int size, const char* what, const char* why,
+	ucontext_t* context)
 {
-	ucontext_t* context = (ucontext_t*)opaque;
-	char text[4096];
-	int length = snprintf(text, sizeof(text),
-		"r5run: %s crashed: %s\n", sProgram, why);
+	int length = snprintf(text, size, "r5run: %s %s: %s\n", sProgram, what,
+		why);
 	if (context != NULL) {
 		struct vregs* r = &context->uc_mcontext;
 		trap_tail* tail = tail_of(context);
-		length += snprintf(text + length, sizeof(text) - length,
+		length += snprintf(text + length, size - length,
 			"  thread %d, cs %#x trap %d error %#lx address %#lx\n"
 			"  eip %08lx eflags %08lx\n"
 			"  eax %08lx ebx %08lx ecx %08lx edx %08lx\n"
@@ -450,24 +460,34 @@ r5_crash(const char* why, void* opaque)
 			r->rbp, r->rsp);
 		if (tail->cs == CODE32) {
 			length += r5_describe_address((uint32_t)r->rip, text + length,
-				sizeof(text) - length);
+				size - length);
 			/* return addresses along the frame chain */
 			uint32_t frame = (uint32_t)r->rbp;
 			for (int i = 0; i < 16 && frame != 0
 					&& r5_check_range(frame, 8, 0) == 0; i++) {
 				uint32_t* f = (uint32_t*)r5_ptr(frame);
-				length += snprintf(text + length, sizeof(text) - length,
+				length += snprintf(text + length, size - length,
 					"  frame %08x ret %08x", frame, f[1]);
 				length += r5_describe_address(f[1], text + length,
-					sizeof(text) - length);
-				if (f[0] <= frame || length > (int)sizeof(text) - 200)
+					size - length);
+				if (f[0] <= frame || length > (int)size - 200)
 					break;
 				frame = f[0];
 			}
 		}
 	}
-	if (length > (int)sizeof(text))
-		length = sizeof(text);
+	if (length > size)
+		length = size;
+	return length;
+}
+
+
+void
+r5_crash(const char* why, void* opaque)
+{
+	char text[4096];
+	int length = describe_context(text, sizeof(text), "crashed", why,
+		(ucontext_t*)opaque);
 	write(2, text, length);
 	mkdir("/tmp/r5", 0755);
 	char path[256];
@@ -629,6 +649,17 @@ r5_kernel_symbol(const char* name)
 }
 
 
+/*!	SIGQUIT (R5RUN_TRACE set): where is this thread? For hangs. */
+static void
+dump_handler(int sig, siginfo_t* info, void* opaque)
+{
+	char text[4096];
+	int length = describe_context(text, sizeof(text), "thread",
+		"SIGQUIT dump", (ucontext_t*)opaque);
+	write(2, text, length);
+}
+
+
 /* setup ----------------------------------------------------------------- */
 
 int
@@ -672,6 +703,10 @@ r5_cpu_init(const char* program)
 	int traps[] = { SIGILL, SIGSEGV, SIGBUS, SIGFPE, SIGTRAP };
 	for (unsigned i = 0; i < sizeof(traps) / sizeof(traps[0]); i++)
 		sigaction(traps[i], &action, NULL);
+	if (r5_trace_calls) {
+		action.sa_sigaction = dump_handler;
+		sigaction(SIGQUIT, &action, NULL);
+	}
 	return 0;
 }
 

@@ -305,9 +305,17 @@ stub_wait_for_thread(r5_call* call)	/* wait_for_thread(thread, &status) */
 }
 
 
+static void
+stub_snooze(r5_call* call)		/* snooze(bigtime_t) */
+{
+	call->eax = (uint32_t)snooze(ARG(0) | ((bigtime_t)ARG(1) << 32));
+}
+
+
 void
 r5_register_stubs(void)
 {
+	r5_register_syscall(0xe, "snooze", 2, stub_snooze);
 	r5_register_syscall(0x1, "_kclose_", 1, stub_close);
 	r5_register_syscall(0x2, "_kread_", 3, stub_read);
 	r5_register_syscall(0x3, "_kwrite_", 3, stub_write);
