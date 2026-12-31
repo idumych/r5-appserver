@@ -161,6 +161,8 @@ void kobj_karea_init(void);
 area_id r5_map_frame_buffer(void);
 
 /*	Ends the R5 world, never Renku (kobj_team.c). */
+void kobj_drag_check(port_id port, int32 code, const void* buffer,
+	size_t size);
 void kobj_shutdown(int reboot) __attribute__((noreturn));
 
 #endif	/* KOBJ_H */
