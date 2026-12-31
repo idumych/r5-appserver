@@ -5,3 +5,5 @@ r5root/
 work/
 build/
 *.hpkg
+analysis/*.dis
+analysis/*.map
