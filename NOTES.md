@@ -218,8 +218,24 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   ("could not create a new folder").
 - Paths: R5 libbe's BEntry::GetPath() ends with BPath::SetTo() at libbe 0x14c2c6. kernel.c redirects
   that call and maps R5_ROOT/{beos,home,apps,...} back to /boot/..., so Get Info and the Path columns
-  show /boot/home/...; clicking the path opens the folder. getcwd() (R5 shell's pwd) still shows
-  /boot/r5/home.
+  show /boot/home/...; clicking the path opens the folder. getcwd() uses the same map, and chdir()
+  maps forward (before, "cd /boot/home/x" in the R5 shell failed unless Renku's /boot/home had x).
+  R5 Terminal's title is "Terminal N" and never shows the cwd.
+- Networking: R5 programs link libnet.so, which on Renku is libnetwork, so sockets are Renku's. DNS
+  failed at first: Renku's libnetwork calls find_directory() for its settings (resolv.conf, hosts),
+  and the shim answered with R5's directories. find_directory() now passes calls from images under
+  /boot/system to Renku's.
+  - ftp to ftp.gnu.org logs in and talks. Listings fail: R5's ftp has no passive mode, and the
+    server refuses PORT from behind QEMU's NAT.
+  - telnet connects and receives (strace shows recv), but prints nothing from a pipe (R5 tty ioctls
+    'ichr'/'ochr' fail; see tty.c).
+  - ping: "send: General system error" (raw socket).
+  - NetPositive fetches http://example.com (the window title becomes "Example Domain"), then hangs
+    drawing it: its window thread waits in BBitmap::AddChild -> view_builder -> _BSession_::sread
+    while the app_server's o:: thread for that bitmap waits in sread2. HTTPS is not expected to
+    work (2000-era SSL).
+  - R5's Network preferences don't load (missing _net_settings_save and other private libnet
+    calls), so they can't touch Renku's settings; R5 keeps its own settings in R5_ROOT anyway.
 - Right-button drag works: on release R5 Tracker offers Create Link / Relative Link / Move / Copy Here
   (work/right-drag-menu.png). It has to start moving soon after the press. Test scripts that held
   the button about 0.4 s first got nothing.
@@ -255,6 +271,10 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
 | PoorMan | broken | Imports _start_thread. |
 | MediaPlayer, SoundRecorder | see Sound | media_server and r5audio (media agent). |
 | CodyCam | skipped | |
+| Chart (demo) | works | In a window with Display: DrawBitmap, 60 frames/s (work/demo-chart.png). DirectWindow is greyed out: r5host.accelerant offers no direct mode. FullScreen / Auto demo shows a black screen. |
+| FontDemo (demo) | works | Text, size, shear and rotation sliders, anti-aliasing (work/demo-fontdemo.png). |
+| GLTeapot (demo) | works | R5's own software libGL (/boot/r5/lib/libGL.so), about 670 frames/s in its window (work/demo-glteapot.png). |
+| Minesweeper (demo) | works | Plays. The R5 Pro demos folder has only these four (symlinks to /boot/beos/apps, which resolve); BeBounce, Kaleidoscope and Mandelbrot are not on the R5 CD. |
 
 Missing imports were found by comparing every app's and library's undefined symbols with R5's libraries,
 Renku's libroot/libnetwork/libbsd/libnet and the shim (nm -D). Only Time, Network, PoorMan and libatalk

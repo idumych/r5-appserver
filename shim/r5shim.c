@@ -413,11 +413,36 @@ r5_directory(int which)
 }
 
 
+/*!	Whether address is in an image under /boot/system: a Renku library
+	loaded into an R5 program (libnetwork asks for its settings). */
+static int
+in_renku_image(void* address)
+{
+	image_info info;
+	int32 cookie = 0;
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		if ((char*)address >= (char*)info.text
+			&& (char*)address < (char*)info.text + info.text_size)
+			return strncmp(info.name, "/boot/system/", 13) == 0;
+	}
+	return 0;
+}
+
+
 status_t
 find_directory(directory_which which, dev_t volume, bool createIt,
 	char* path, int32 length)
 {
-	const char* directory = r5_directory(which);
+	const char* directory;
+	if (in_renku_image(__builtin_return_address(0))) {
+		static status_t (*real)(directory_which, dev_t, bool, char*, int32);
+		if (real == NULL) {
+			real = (status_t (*)(directory_which, dev_t, bool, char*, int32))
+				next("find_directory");
+		}
+		return real(which, volume, createIt, path, length);
+	}
+	directory = r5_directory(which);
 	trace("find_directory %d", (int)which);
 	if (directory == NULL)
 		return B_BAD_VALUE;
