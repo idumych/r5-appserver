@@ -198,10 +198,69 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   system-wide); Renku can mount the CD itself.
 - Hangs: the app_server sometimes deadlocks after an app quits or a window thread ends (all window
   lock users wait in ReadLock, one thread in WriteLock). The cause is app_server's xgetpid() cache
-  (stack page -> thread id); Renku reuses a dead thread's stack at once. The apps agent patches it.
+  (stack page -> thread id); Renku reuses a dead thread's stack at once. The apps agent patched it
+  (apps.c), but that did not end the deadlock: see "Bundled apps and preferences".
 - Once, Tracker crashed in _CEventPort_::GenerateMessage (libbe 0x138546, reading just below the
   client's event area) during a modifier-key drag, and the app_server then crashed freeing that
   window's SEventPort (0x39568), which ended the world. Not reproduced since; it may be the same lock
   bug.
 - Killed apps: the app_server removes their windows at once; the registrar polls, so the Deskbar
   entry goes within about 25 s. Windows that stay are the deadlock above, not missing cleanup.
+
+## Bundled apps and preferences (shim/apps.c; tested on r5as)
+| App | State | Notes / cause |
+|---|---|---|
+| Tracker | works | Crashed seconds after start in DeviceList::ScanDirectory (automounter): Renku's B_GET_GEOMETRY (24 bytes) and B_GET_PARTITION_INFO (adds physical_block_size) wrote past R5's structs and smashed the stack. apps.c converts both. |
+| Terminal | works (partly) | /dev/pt and /dev/tt are the same on Renku. `/bin/sh -login` is now R5's bash 2.03 with R5's /etc/profile: "/bin/x" and "/etc/x" map to R5's file when R5 has one. Typing, ls, ps work. Ctrl+C and echo for `cat` don't (termios, being done in tty.c by the input agent). |
+| StyledEdit | works | Typing, menus, Save As panel, file plus R5 attributes (styles, wrap, be:encoding, BEOS:TYPE). The panel opens in the launch cwd (/boot/r5 from run-r5.sh). |
+| ShowImage | works | PNG through R5's PNGTranslator (no GIF translator in R5). |
+| NetPositive | partly | Starts, shows its built-in start page. Loading an http URL wasn't tested: the app_server deadlocked first (below). |
+| Pulse | works | Shows 4 CPUs with load. |
+| DiskProbe | starts | Device/file chooser shows /dev/disk/scsi/2/0/0/0; probing not tested. |
+| Time | works | Needed _kget_rtc_info_, _kget_tzfilename_, _kset_tzfilename_ (from Time's call sites). The R5 world keeps its own time zone in home/config/settings/r5shim_timezone; set_timezone and stime never touch Renku's zone or clock. The year shows 2010 (R5's date control). |
+| Fonts, Menu, Keymap, Mouse, Backgrounds | start | Windows draw fully; settings changes not tested. |
+| Screen, ScrollBar, Workspaces, Keyboard, DataTranslations | not checked | Launched during a deadlocked session, so these runs prove nothing. Screen only changes the R5 mode, which r5host follows (r5host commit 0842f6b); Renku's mode is never set. |
+| Network (pref) | broken | Imports _netconfig_set, _net_settings_open, _net_settings_save (R5 libnet private). Leave it: Renku does networking. |
+| PoorMan | broken | Imports _start_thread. |
+| MediaPlayer, SoundRecorder | see Sound | media_server and r5audio (media agent). |
+| CodyCam | skipped | |
+
+Missing imports were found by comparing every app's and library's undefined symbols with R5's libraries,
+Renku's libroot/libnetwork/libbsd/libnet and the shim (nm -D). Only Time, Network, PoorMan and libatalk
+were left.
+
+### Renku programs started from the R5 world
+load_image and execve drop LD_PRELOAD and LIBRARY_PATH for programs outside R5_ROOT, so a Renku binary
+runs without the shim. With the shim, Renku's ls printed "total 0" (the shim's stat has R5's layout) and
+saw R5's /boot/home.
+
+### The app_server deadlock (open, the main blocker)
+- What it looks like: the R5 screen stops updating, the clock freezes, new apps hang in
+  BApplication (connect_to_app_server, or the first BScreen/BWindow call). In the app_server one window
+  thread waits in SuperDoubleExtraSpecialRWLock::WriteLock and every other user of the global window
+  lock waits in ReadLock. No live thread holds a read lock while blocked somewhere else.
+- Every case seen involves Deskbar's server threads: w:Deskbar is the writer, in size_to / end_update /
+  InvalInView (resizing when an app comes or goes, or redrawing), and w:Twitcher is often a reader.
+  Repro: start and kill Pulse in a loop (6 to 12 rounds), or just use the desktop for a while
+  (StyledEdit + Save panel + NetPositive froze it). With Deskbar killed, 12 of 12 kill rounds worked.
+  Graceful quits (R5's `quit SIGNATURE`) also hang it, only less often.
+- Lock layout, from the binary: count at +0 (readers +1, a writer -100000), reader sem +4, writer sem
+  +8, write owner thread +0xc, recursion +0x10, benaphore +0x14. The ReadLock(long)/WriteLock(long)
+  variants take the thread id from the caller; recursion is honoured only for the write owner, so a
+  thread that already holds a read lock and asks again while a writer waits deadlocks.
+- RenderContexts keep the lock past grUnlock: new_view sets grSetLockingPersistence(rc, 2000) and
+  grSetOwnerThread(rc, xgetpid()); grLock takes the fast path when rc+0x18c (holder) is the caller.
+  TSession::sread2 polls its port (read_port_etc, B_TIMEOUT, 0; Renku returns B_WOULD_BLOCK as R5 did)
+  and calls a give-up hook before blocking. The next lead: find the reader that keeps the lock
+  (persistent RenderContext locks of Deskbar's windows, grGiveUpLocks call sites, the Updater thread,
+  which also waits in ReadLock in check_update).
+- Ruled out: the xgetpid() cache. Patched in memory (apps.c, verified "app_server xgetpid patched"
+  with R5SHIM_TRACE=1), and it still deadlocks. kill_thread is never called inside the app_server
+  during the repro (instrumented once).
+- Tools: build/r5stack TEAM prints every thread's stack as image + offset; resolve app_server and libbe
+  offsets against `objdump -d` of the R5 binaries (offset = address in the file, the images are linked
+  at 0). r5stack used to leave R5's picasso thread stopped: a thread in receive_data only stops when data
+  arrives, which is after r5stack has gone. That thread then went to the debug_server, and no app could
+  connect. Fixed in 6a24720 (receivers are skipped). For kernel stacks, use KDL over QEMU
+  (alt-sysrq-d, `sc THREAD`, `co`; the output lands in the VM's serial.log).
+
