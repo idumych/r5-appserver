@@ -108,6 +108,29 @@ r5_syscall_name(uint32_t number)
 }
 
 
+/*!	Pushes value onto the interrupted code's x87 stack, as a function
+	returning a double leaves it. In the FXSAVE image of the context the
+	ST(i) are in stack order, 16 bytes each from byte 32; TOP is in the
+	status word; the abridged tag has a bit per physical register. */
+static void
+push_st0(ucontext_t* context, double value)
+{
+	uint8_t* fx = (uint8_t*)&context->uc_mcontext.fpu;
+	uint16_t* status = (uint16_t*)(fx + 2);
+	uint8_t* tag = fx + 4;
+	uint8_t* st = fx + 32;
+	memmove(st + 16, st, 7 * 16);
+	memset(st, 0, 16);
+	__asm__ volatile("fldl %1; fstpt %0" : "=m"(*(long double*)st)
+		: "m"(value));
+	unsigned top = ((*status >> 11) - 1) & 7;
+	*status = (uint16_t)((*status & ~(7 << 11)) | (top << 11));
+	*tag |= 1 << top;
+	/* XSTATE_BV bit 0: x87 state in use, so sigreturn loads it */
+	*(uint64_t*)(fx + 512) |= 1;
+}
+
+
 static void
 dispatch(ucontext_t* context)
 {
@@ -119,6 +142,8 @@ dispatch(ucontext_t* context)
 	call.edx = 0;
 	call.eip = (uint32_t)r->rip;
 	call.context = context;
+	call.set_st0 = 0;
+	call.st0 = 0;
 	r5_trap_count++;
 
 	call_entry* entry = call.number < R5_CALLS && sCalls != NULL
@@ -191,6 +216,8 @@ dispatch(ucontext_t* context)
 			i = j;
 		}
 	}
+	if (call.set_st0)
+		push_st0(context, call.st0);
 	r->rax = call.eax;
 	r->rdx = call.edx;
 	r->rip = (uint32_t)(r->rip + 2);
