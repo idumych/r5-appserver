@@ -36,7 +36,10 @@
 #define KMESSAGE_MAGIC		0x6b4d7347	/* 'kMsG' */
 #define PORT_MESSAGE_CODE	0x706a7070	/* 'pjpp' */
 #define R5_PREFERRED_TOKEN	(-2)
-#define SEND_TIMEOUT		1000000LL
+/* A busy app must not hold up the others: while the thread waits, the
+   kernel drops messages once the port is full. */
+#define SEND_TIMEOUT		100000LL
+#define PORT_CAPACITY		1000
 #define R5_MESSAGE_SIZE		0x48		/* new BMessage in R5 libbe */
 
 /* Renku's KMessage buffer layout; everything 4-byte aligned. */
@@ -276,7 +279,7 @@ start_translator(void)
 		return B_OK;
 	if (!resolve_r5_libbe())
 		return B_ERROR;
-	sPort = create_port(100, "r5shim notifications");
+	sPort = create_port(PORT_CAPACITY, "r5shim notifications");
 	if (sPort < 0)
 		return sPort;
 	thread = spawn_thread(translator, "r5shim notifications",
@@ -316,9 +319,20 @@ r5_notify_target(port_id port, int32 token, int create, port_id* kernelPort,
 			goto out;
 		}
 	}
-	/* Tokens aren't reused: a live query may still send to a dead one. */
 	if (!create)
 		goto out;
+	/* A slot whose port died is reused (forget_target() stopped its node
+	   monitors; a live query of a dead looper could still send one stray
+	   message to the new owner). */
+	for (i = 0; i < sTargetCount; i++) {
+		if (sTargets[i].port < 0) {
+			sTargets[i].port = port;
+			sTargets[i].token = token;
+			*kernelPort = sPort;
+			*kernelToken = i;
+			goto out;
+		}
+	}
 	if (sTargetCount == sTargetCapacity) {
 		int32 capacity = sTargetCapacity > 0 ? sTargetCapacity * 2 : 32;
 		target* targets = (target*)realloc(sTargets,
