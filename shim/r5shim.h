@@ -21,4 +21,10 @@ void r5_notify_target(port_id port, int32 token, int create,
 int r5_convert_ioctl(int fd, unsigned long op, void* buffer,
 	int (*real)(int, unsigned long, ...), int* result);
 
+/*!	R5's /bin or /etc file for path, in buffer, or NULL (apps.c). */
+const char* r5_unix_path(const char* path, char* buffer, size_t size);
+
+/*!	Environment for a program at path: without the shim for Renku programs. */
+char** r5_exec_env(const char* path, char** env);
+
 #endif	/* R5SHIM_H */

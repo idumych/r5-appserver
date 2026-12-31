@@ -59,6 +59,8 @@ r5_path(const char* path, char* buffer, size_t size)
 		snprintf(buffer, size, "%s/dev/graphics%s", r5_root(), path + 13);
 		return buffer;
 	}
+	if (r5_unix_path(path, buffer, size) != NULL)
+		return buffer;
 	for (i = 0; kPrefixes[i] != NULL; i++) {
 		size_t length = strlen(kPrefixes[i]);
 		if (strncmp(path, kPrefixes[i], length) == 0
@@ -325,7 +327,7 @@ load_image(int32 argc, const char** argv, const char** env)
 		args[0] = buffer;
 	} else
 		args[0] = r5_path(argv[0], buffer, sizeof(buffer));
-	thread = real(argc, args, env);
+	thread = real(argc, args, (const char**)r5_exec_env(args[0], (char**)env));
 	trace("load_image %s -> %ld", args[0], (long)thread);
 	return thread;
 }
