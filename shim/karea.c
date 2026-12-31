@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define KAREA_NAME "r5 kernel areas"
 #define KAREA_BASE ((void*)0x60000000)
@@ -35,7 +36,7 @@ typedef struct karea_slot {
 
 typedef struct karea_pool {
 	uint32 magic;
-	int32 lock;
+	int32 lock;			/* 0, or the team that holds it */
 	uint32 top;
 	karea_slot slots[KAREA_SLOTS];
 } karea_pool;
@@ -43,11 +44,20 @@ typedef struct karea_pool {
 static karea_pool* sPool;
 
 
+/*!	A team killed while holding the lock would block every R5 team's
+	kernel areas for good, so a waiter takes over a dead team's lock. */
 static void
 lock_pool(void)
 {
-	while (atomic_test_and_set(&sPool->lock, 1, 0) != 0)
+	team_id self = getpid();
+	int32 owner;
+	while ((owner = atomic_test_and_set(&sPool->lock, self, 0)) != 0) {
+		team_info info;
+		if (get_team_info(owner, &info) != B_OK
+			&& atomic_test_and_set(&sPool->lock, self, owner) == owner)
+			return;
 		snooze(100);
+	}
 }
 
 

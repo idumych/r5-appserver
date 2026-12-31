@@ -355,6 +355,7 @@ get_buffers(buffer_list* list)
 			return B_NO_MEMORY;
 		sBufferCount = b + 1;
 		for (c = 0; c < CHANNELS && list->playback_buffers != NULL
+				&& b < list->request_playback_buffers
 				&& list->playback_buffers[b] != NULL
 				&& c < list->request_playback_channels; c++) {
 			list->playback_buffers[b][c].base = (char*)(sBuffers[b] + c);
