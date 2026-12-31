@@ -6,7 +6,8 @@
  * multi_audio.media_addon finds at /dev/audio/multi/r5host/1 (a plain file
  * in R5_ROOT, made by r5setup; r5shim.c maps R5's /dev/audio there, so R5's
  * drivers never see Renku's devices). Its ioctls are answered here, in the
- * media_addon_server: 44.1 kHz 16-bit stereo playback, no recording. Each
+ * media_addon_server: 44.1 kHz 16-bit stereo playback, and a stereo input
+ * that records silence, so R5 apps that need an input node start. Each
  * buffer exchange hands the buffer R5 just filled to r5audio through a
  * shared ring (media/r5audio_shared.h) and waits one buffer's time, so
  * R5's node runs on real time. Without r5audio the sound is dropped.
@@ -17,7 +18,10 @@
  */
 
 #include <OS.h>
+#include <image.h>
 
+#include <dlfcn.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +58,9 @@ enum {
 #define FMT_16BIT				0x10
 #define LOCK_INTERNAL			0x1
 #define INTERFACE_PLAYBACK		0x1
+#define INTERFACE_RECORD		0x2
+#define INPUT_CHANNEL			0x2
+#define BUFFER_RECORD			0x2
 #define CHANNEL_LEFT			0x1
 #define CHANNEL_RIGHT			0x2
 #define CHANNEL_STEREO_BUS		0x2000000
@@ -174,6 +181,7 @@ static dev_t sDevice = -1;
 static ino_t sNode = -1;
 
 static int16* sBuffers[MAX_BUFFERS];
+static int16* sRecord[MAX_BUFFERS];
 static int16* sCopies[MAX_BUFFERS];
 static int32 sBufferCount;
 static int32 sFrames;
@@ -265,7 +273,8 @@ free_buffers(void)
 	for (i = 0; i < sBufferCount; i++) {
 		free(sBuffers[i]);
 		free(sCopies[i]);
-		sBuffers[i] = sCopies[i] = NULL;
+		free(sRecord[i]);
+		sBuffers[i] = sCopies[i] = sRecord[i] = NULL;
 	}
 	sBufferCount = 0;
 }
@@ -288,14 +297,22 @@ get_buffers(buffer_list* list)
 	for (b = 0; b < count; b++) {
 		sBuffers[b] = (int16*)calloc(frames, CHANNELS * sizeof(int16));
 		sCopies[b] = (int16*)calloc(frames, CHANNELS * sizeof(int16));
-		if (sBuffers[b] == NULL || sCopies[b] == NULL)
+		sRecord[b] = (int16*)calloc(frames, CHANNELS * sizeof(int16));
+		if (sBuffers[b] == NULL || sCopies[b] == NULL || sRecord[b] == NULL)
 			return B_NO_MEMORY;
 		sBufferCount = b + 1;
-		if (list->playback_buffers == NULL || list->playback_buffers[b] == NULL)
-			continue;
-		for (c = 0; c < CHANNELS && c < list->request_playback_channels; c++) {
+		for (c = 0; c < CHANNELS && list->playback_buffers != NULL
+				&& list->playback_buffers[b] != NULL
+				&& c < list->request_playback_channels; c++) {
 			list->playback_buffers[b][c].base = (char*)(sBuffers[b] + c);
 			list->playback_buffers[b][c].stride = CHANNELS * sizeof(int16);
+		}
+		for (c = 0; c < CHANNELS && list->record_buffers != NULL
+				&& b < list->request_record_buffers
+				&& list->record_buffers[b] != NULL
+				&& c < list->request_record_channels; c++) {
+			list->record_buffers[b][c].base = (char*)(sRecord[b] + c);
+			list->record_buffers[b][c].stride = CHANNELS * sizeof(int16);
 		}
 	}
 	sFrames = frames;
@@ -307,13 +324,13 @@ get_buffers(buffer_list* list)
 		"(asked %ld of %lu)\n", (long)count, (long)frames,
 		(long)list->request_playback_buffers,
 		(unsigned long)list->request_playback_buffer_size);
-	list->flags = BUFFER_PLAYBACK;
+	list->flags = BUFFER_PLAYBACK | BUFFER_RECORD;
 	list->return_playback_buffers = count;
 	list->return_playback_channels = CHANNELS;
 	list->return_playback_buffer_size = frames;
-	list->return_record_buffers = 0;
-	list->return_record_channels = 0;
-	list->return_record_buffer_size = 0;
+	list->return_record_buffers = count;
+	list->return_record_channels = CHANNELS;
+	list->return_record_buffer_size = frames;
 	return B_OK;
 }
 
@@ -347,13 +364,13 @@ buffer_exchange(buffer_info* info)
 	snooze_until(sNextTime, B_SYSTEM_TIMEBASE);
 	sFramesPlayed += sFrames;
 
-	info->flags = BUFFER_PLAYBACK;
+	info->flags = BUFFER_PLAYBACK | BUFFER_RECORD;
 	info->played_real_time = sNextTime;
 	info->played_frames_count = sFramesPlayed;
 	info->playback_buffer_cycle = played;
-	info->recorded_real_time = 0;
-	info->recorded_frames_count = 0;
-	info->record_buffer_cycle = 0;
+	info->recorded_real_time = sNextTime;
+	info->recorded_frames_count = sFramesPlayed;
+	info->record_buffer_cycle = played;
 	return B_OK;
 }
 
@@ -367,17 +384,17 @@ describe(description* d)
 	strlcpy(d->friendly_name, "Renku sound", sizeof(d->friendly_name));
 	strlcpy(d->vendor_info, "r5host", sizeof(d->vendor_info));
 	d->output_channel_count = CHANNELS;
-	d->input_channel_count = 0;
+	d->input_channel_count = CHANNELS;
 	d->output_bus_channel_count = 0;
 	d->input_bus_channel_count = 0;
 	d->aux_bus_channel_count = 0;
-	for (i = 0; d->channels != NULL && i < CHANNELS
+	for (i = 0; d->channels != NULL && i < 2 * CHANNELS
 			&& i < d->request_channel_count; i++) {
 		memset(&d->channels[i], 0, sizeof(channel_info));
 		d->channels[i].channel_id = i;
-		d->channels[i].kind = OUTPUT_CHANNEL;
+		d->channels[i].kind = i < CHANNELS ? OUTPUT_CHANNEL : INPUT_CHANNEL;
 		d->channels[i].designations = CHANNEL_STEREO_BUS
-			| (i == 0 ? CHANNEL_LEFT : CHANNEL_RIGHT);
+			| (i % 2 == 0 ? CHANNEL_LEFT : CHANNEL_RIGHT);
 	}
 	d->output_rates = SR_44100;
 	d->input_rates = SR_44100;
@@ -387,7 +404,7 @@ describe(description* d)
 	d->input_formats = FMT_16BIT;
 	d->lock_sources = LOCK_INTERNAL;
 	d->timecode_sources = 0;
-	d->interface_flags = INTERFACE_PLAYBACK;
+	d->interface_flags = INTERFACE_PLAYBACK | INTERFACE_RECORD;
 	d->start_latency = 3000;
 	d->control_panel[0] = '\0';
 	return B_OK;
@@ -414,7 +431,7 @@ r5_media_ioctl(int fd, unsigned long op, void* buffer, int* result)
 		{
 			channel_enable* e = (channel_enable*)buffer;
 			if (e->enable_bits != NULL)
-				e->enable_bits[0] = (1 << CHANNELS) - 1;
+				e->enable_bits[0] = (1 << (2 * CHANNELS)) - 1;
 			e->lock_source = LOCK_INTERNAL;
 			e->lock_data = 0;
 			e->timecode_source = 0;
@@ -455,4 +472,46 @@ r5_media_ioctl(int fd, unsigned long op, void* buffer, int* result)
 			break;
 	}
 	return 1;
+}
+
+
+/*!	R5's media_server binds each decoder's formats to the path the decoder
+	add-on reports for itself, and libmedia in an app looks decoders up by
+	R5 paths (/boot/beos/system/add-ons/media/decoders/...). Images loaded
+	from R5_ROOT would report R5_ROOT paths, so add-ons' names are given
+	back as R5 paths.
+*/
+status_t
+_get_image_info(image_id id, image_info* info, size_t size)
+{
+	static status_t (*real)(image_id, image_info*, size_t);
+	static const char* kTops[] = { "/beos/", "/home/", "/apps/",
+		"/preferences/", "/var/", "/demos/", "/optional/", NULL };
+	const char* root = getenv("R5_ROOT");
+	size_t length;
+	status_t status;
+	int i;
+
+	if (real == NULL) {
+		real = (status_t (*)(image_id, image_info*, size_t))
+			dlsym(RTLD_NEXT, "_get_image_info");
+	}
+	status = real(id, info, size);
+	if (status != B_OK || size < offsetof(image_info, name) + MAXPATHLEN
+		|| info->type != B_ADD_ON_IMAGE)
+		return status;
+	if (root == NULL)
+		root = "/boot/r5";
+	length = strlen(root);
+	if (strncmp(info->name, root, length) != 0)
+		return status;
+	for (i = 0; kTops[i] != NULL; i++) {
+		if (strncmp(info->name + length, kTops[i], strlen(kTops[i])) == 0) {
+			memmove(info->name + 5, info->name + length,
+				strlen(info->name + length) + 1);
+			memcpy(info->name, "/boot", 5);
+			break;
+		}
+	}
+	return status;
 }
