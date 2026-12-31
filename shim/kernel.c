@@ -304,12 +304,19 @@ clone_area(const char* name, void** address, uint32 spec, uint32 protection,
 }
 
 
+/*!	R5 libmedia's B_ANY_KERNEL_ADDRESS areas come from a pool that every R5
+	team maps at the same address (karea.c). */
+area_id r5_kernel_area(const char* name, void** address, size_t size);
+
+
 area_id
 create_area(const char* name, void** address, uint32 spec, size_t size,
 	uint32 lock, uint32 protection)
 {
 	static area_id (*real)(const char*, void**, uint32, size_t, uint32,
 		uint32);
+	if (spec == B_ANY_KERNEL_ADDRESS)
+		return r5_kernel_area(name, address, size);
 	if (real == NULL) {
 		real = (area_id (*)(const char*, void**, uint32, size_t, uint32,
 			uint32))dlsym(RTLD_NEXT, "create_area");
@@ -597,4 +604,92 @@ install_crash_handlers(void)
 	action.sa_flags = SA_SIGINFO;
 	for (i = 0; i < 4; i++)
 		sigaction(kSignals[i], &action, NULL);
+}
+
+
+/*	R5 paths for entries. R5 libbe's BEntry::GetPath() walks up through ".."
+	and ends with BPath::SetTo(path, NULL, false) (libbe 0x14c2c6), so an
+	entry in R5_ROOT/home shows as /boot/r5/home/... in Tracker. That one
+	call is redirected here and the path is mapped back: R5_ROOT/X becomes
+	/boot/X for R5's boot directories (r5_path() maps them forward again).
+	Image paths are left alone.
+*/
+#define GETPATH_SET_TO	0x14c2c6
+#define BPATH_SET_TO	0x156800
+
+typedef status_t (*set_to_func)(void* path, const char* dir,
+	const char* leaf, int normalize);
+static set_to_func sBPathSetTo;
+
+
+static const char*
+r5_unmap_path(const char* path, char* buffer, size_t size)
+{
+	static const char* kNames[] = { "beos", "home", "apps", "preferences",
+		"var", "demos", "optional", NULL };
+	const char* root = getenv("R5_ROOT");
+	const char* rest;
+	size_t length;
+	int i;
+
+	if (root == NULL)
+		root = "/boot/r5";
+	length = strlen(root);
+	if (path == NULL || strncmp(path, root, length) != 0
+		|| path[length] != '/')
+		return path;
+	rest = path + length + 1;
+	for (i = 0; kNames[i] != NULL; i++) {
+		size_t n = strlen(kNames[i]);
+		if (strncmp(rest, kNames[i], n) == 0
+			&& (rest[n] == '\0' || rest[n] == '/')) {
+			snprintf(buffer, size, "/boot/%s", rest);
+			return buffer;
+		}
+	}
+	return path;
+}
+
+
+static status_t
+getpath_set_to(void* path, const char* dir, const char* leaf, int normalize)
+{
+	char buffer[B_PATH_NAME_LENGTH];
+	return sBPathSetTo(path, r5_unmap_path(dir, buffer, sizeof(buffer)),
+		leaf, normalize);
+}
+
+
+static void __attribute__((constructor))
+patch_libbe_get_path(void)
+{
+	image_info info;
+	int32 cookie = 0;
+	uint8* call;
+	int32 target;
+	uintptr_t page;
+
+	while (get_next_image_info(0, &cookie, &info) == B_OK) {
+		size_t length = strlen(info.name);
+		if (length >= 9 && strcmp(info.name + length - 9, "/libbe.so") == 0)
+			break;
+		info.name[0] = '\0';
+	}
+	if (info.name[0] == '\0' || info.text_size < BPATH_SET_TO + 16)
+		return;
+
+	call = (uint8*)info.text + GETPATH_SET_TO;
+	memcpy(&target, call + 1, 4);
+	if (call[0] != 0xe8 || GETPATH_SET_TO + 5 + target != BPATH_SET_TO
+		|| call[-4] != 0x8b || call[-1] != 0x52)
+		return;	/* not R5's libbe */
+
+	sBPathSetTo = (set_to_func)((uint8*)info.text + BPATH_SET_TO);
+	target = (int32)((uint8*)getpath_set_to - (call + 5));
+	page = (uintptr_t)call & ~(uintptr_t)(B_PAGE_SIZE - 1);
+	if (mprotect((void*)page, 2 * B_PAGE_SIZE,
+			PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+		return;
+	memcpy(call + 1, &target, 4);
+	mprotect((void*)page, 2 * B_PAGE_SIZE, PROT_READ | PROT_EXEC);
 }
