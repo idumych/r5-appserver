@@ -91,7 +91,7 @@ Source: BeOS 5.0.3 CD (archive.org BeosVersion5.0.3IntelAndPpc), track 2 = x86 B
   (AddInt32@LIBBE_BASE) that R5's libbe can't satisfy (load_add_on: B_MISSING_SYMBOL). Linked against
   no libbe, BMessage and BInputServerDevice resolve from the input_server's images.
 - Tested on r5as3: R5 cursor follows the host mouse, clicks and double clicks (Be menu, Tracker
-  windows), plain keys, Shift, Enter, Escape, Command (Renku's left Alt) + N/E in Tracker, typing a
+  windows), plain keys, Shift, Enter, Escape, Command (Renku's left Alt) + N/E/W in Tracker (r5host keeps Alt+W), typing a
   name. r5host hides Renku's cursor over the view. Key repeat: Renku delivered no repeated B_KEY_DOWN
   to r5host when QEMU held a key, so it is untested; r5host forwards be:key_repeat when it comes.
 - Modes: r5host.accelerant offers 640x480, 800x600, 1024x768, 1280x1024 (frame buffer sized for the
