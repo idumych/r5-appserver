@@ -93,6 +93,8 @@ find "$R5_ROOT/home/config/settings/Media" -name 'M*Manager' -size 0 \
 	-exec rm {} + 2>/dev/null
 # media_server starts media_addon_server itself.
 launch $SERVERS/media_server
+# libmidi2 (MidiPlayer, BMidiPort apps) needs it, else it calls debugger().
+launch $SERVERS/midi_server
 launch beos/system/Tracker
 sleep 1
 launch beos/system/Deskbar

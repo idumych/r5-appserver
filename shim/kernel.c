@@ -518,12 +518,62 @@ readable(addr_t address)
 
 
 static void
+print_stack(FILE* out, addr_t frame)
+{
+	int depth;
+	for (depth = 0; depth < 64 && frame != 0 && readable(frame); depth++) {
+		addr_t next = ((addr_t*)frame)[0];
+		addr_t returnAddress = ((addr_t*)frame)[1];
+		if (returnAddress == 0)
+			break;
+		print_address(out, returnAddress);
+		if (next <= frame)
+			break;
+		frame = next;
+	}
+}
+
+
+/*!	The program's name, from the team's args, in buffer. */
+static const char*
+program_name(char* buffer, size_t size)
+{
+	team_info team;
+	const char* program;
+	char* space;
+
+	get_team_info(B_CURRENT_TEAM, &team);
+	program = strrchr(team.args, '/');
+	program = program != NULL ? program + 1 : team.args;
+	strlcpy(buffer, program, size);
+	space = strchr(buffer, ' ');
+	if (space != NULL)
+		*space = '\0';
+	return buffer;
+}
+
+
+/*!	After a crash report: the team goes away, and with the app_server or the
+	registrar the whole R5 world. */
+static void
+end_crashed_team(const char* program)
+{
+	if (strcmp(program, "app_server") == 0
+		|| strcmp(program, "registrar") == 0) {
+		fprintf(stderr, "r5shim: the R5 world cannot go on without %s\n",
+			program);
+		_kshutdown_(false);
+	}
+	real_kill_team(getpid());
+}
+
+
+static void
 write_report(FILE* out, const char* program, int signal, void* faultAddress,
 	const ucontext_t* context)
 {
 	thread_info thread;
 	addr_t frame = context->uc_mcontext.ebp;
-	int depth;
 
 	get_thread_info(find_thread(NULL), &thread);
 	fprintf(out, "%s (team %ld), thread %ld \"%s\": signal %d (%s) at %p\n",
@@ -536,16 +586,7 @@ write_report(FILE* out, const char* program, int signal, void* faultAddress,
 		context->uc_mcontext.ecx, context->uc_mcontext.edx,
 		context->uc_mcontext.esi, context->uc_mcontext.edi);
 	print_address(out, context->uc_mcontext.eip);
-	for (depth = 0; depth < 64 && frame != 0 && readable(frame); depth++) {
-		addr_t next = ((addr_t*)frame)[0];
-		addr_t returnAddress = ((addr_t*)frame)[1];
-		if (returnAddress == 0)
-			break;
-		print_address(out, returnAddress);
-		if (next <= frame)
-			break;
-		frame = next;
-	}
+	print_stack(out, frame);
 }
 
 
@@ -560,8 +601,8 @@ crash_handler(int signal, siginfo_t* info, void* _context)
 {
 	static int32 sCrashing = 0;
 	char path[B_PATH_NAME_LENGTH];
+	char name[B_OS_NAME_LENGTH];
 	const char* program;
-	team_info team;
 	FILE* out;
 
 	if (atomic_add(&sCrashing, 1) > 0) {
@@ -570,14 +611,7 @@ crash_handler(int signal, siginfo_t* info, void* _context)
 			snooze(1000000);
 	}
 
-	get_team_info(B_CURRENT_TEAM, &team);
-	program = strrchr(team.args, '/');
-	program = program != NULL ? program + 1 : team.args;
-	{
-		char* space = strchr(program, ' ');
-		if (space != NULL)
-			*space = '\0';
-	}
+	program = program_name(name, sizeof(name));
 
 	mkdir("/tmp/r5", 0755);
 	snprintf(path, sizeof(path), "/tmp/r5/crash-%s-%ld.log", program,
@@ -589,14 +623,57 @@ crash_handler(int signal, siginfo_t* info, void* _context)
 	}
 	fprintf(stderr, "r5shim: crashed, report in %s\n", path);
 	write_report(stderr, program, signal, info->si_addr, _context);
+	end_crashed_team(program);
+}
 
-	if (strcmp(program, "app_server") == 0
-		|| strcmp(program, "registrar") == 0) {
-		fprintf(stderr, "r5shim: the R5 world cannot go on without %s\n",
-			program);
-		_kshutdown_(false);
+
+/*!	R5 code calling debugger() itself (libmidi2: "fRefCount is -1 in
+	BMidiEndpoint destructor"). With no debugger running, R5's debug_server
+	showed its "crashed" alert and the team went away. Here Renku's
+	debug_server would put up an alert outside the R5 window, so it gets
+	the same report and ending as a crash instead.
+*/
+void
+debugger(const char* message)
+{
+	char path[B_PATH_NAME_LENGTH];
+	char name[B_OS_NAME_LENGTH];
+	const char* program;
+	thread_info thread;
+	FILE* out;
+	int i;
+
+	if (getenv("R5SHIM_DEBUGGER") != NULL) {
+		void (*real)(const char*)
+			= (void (*)(const char*))dlsym(RTLD_NEXT, "debugger");
+		if (real != NULL) {
+			real(message);
+			return;
+		}
 	}
-	real_kill_team(getpid());
+
+	program = program_name(name, sizeof(name));
+	get_thread_info(find_thread(NULL), &thread);
+	mkdir("/tmp/r5", 0755);
+	snprintf(path, sizeof(path), "/tmp/r5/crash-%s-%ld.log", program,
+		(long)getpid());
+	out = fopen(path, "w");
+	for (i = 0; i < 2; i++) {
+		FILE* to = i == 0 ? out : stderr;
+		if (to == NULL)
+			continue;
+		if (to == stderr)
+			fprintf(stderr, "r5shim: debugger() called, report in %s\n",
+				path);
+		fprintf(to, "%s (team %ld), thread %ld \"%s\": debugger(\"%s\")\n"
+			"stack:\n", program, (long)getpid(), (long)thread.thread,
+			thread.name, message != NULL ? message : "");
+		print_address(to, (addr_t)__builtin_return_address(0));
+		print_stack(to, (addr_t)__builtin_frame_address(1));
+	}
+	if (out != NULL)
+		fclose(out);
+	end_crashed_team(program);
 }
 
 
