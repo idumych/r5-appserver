@@ -653,26 +653,45 @@ set_mode(int32 width, int32 height)
 	if (count > 32)
 		count = 32;
 	status_t status = B_OK;
+	/* All modes first: setting one workspace's can change what R5 gives
+	   for the others. */
+	display_mode modes[32];
 	for (int32 i = 0; i < count; i++) {
-		display_mode mode;
-		status = screen.GetMode(i, &mode);
+		status = screen.GetMode(i, &modes[i]);
 		if (status != B_OK)
 			return status;
-		if (!sModeSaved)
-			sSavedMode[i] = mode;
+	}
+	if (!sModeSaved)
+		memcpy(sSavedMode, modes, sizeof(modes));
+	printf("r5windows: mode was %dx%d (space %#lx), asked %ldx%ld\n",
+		modes[0].virtual_width, modes[0].virtual_height,
+		(unsigned long)modes[0].space, (long)width, (long)height);
+	/* The current workspace first (as BScreen::SetMode(mode) does), then
+	   the others, so a workspace switch keeps the size. */
+	int32 current = current_workspace();
+	for (int32 n = -1; n < count; n++) {
+		int32 i = n < 0 ? current : n;
+		if (n == current)
+			continue;
+		display_mode mode = modes[i];
 		mode.timing.h_display = width;
 		mode.timing.v_display = height;
 		mode.virtual_width = width;
 		mode.virtual_height = height;
 		mode.h_display_start = mode.v_display_start = 0;
-		status = screen.SetMode(i, &mode, false);
-		if (status != B_OK)
-			break;
+		status_t result = screen.SetMode(n < 0 ? 0xffffffff : (uint32)i, &mode,
+			false);
+		if (n < 0 || result != B_OK)
+			printf("r5windows: SetMode %ldx%ld workspace %ld: %s\n",
+				(long)width, (long)height, (long)i, strerror(result));
+		if (n < 0)
+			status = result;
 	}
-	sModeSaved = true;
+	fflush(stdout);
+	if (status == B_OK)
+		sModeSaved = true;
 	return status;
 }
-
 
 static status_t
 restore_mode()
@@ -684,12 +703,22 @@ restore_mode()
 	int32 count = count_workspaces();
 	if (count > 32)
 		count = 32;
+	/* The current workspace last: R5 may apply its mode to the others. */
 	status_t status = B_OK;
-	for (int32 i = 0; i < count; i++) {
-		status_t result = screen.SetMode(i, &sSavedMode[i], false);
+	int32 current = current_workspace();
+	for (int32 n = 0; n <= count; n++) {
+		int32 i = n < count ? n : current;
+		if (n < count && i == current)
+			continue;
+		status_t result = screen.SetMode(n < count ? (uint32)i : 0xffffffff,
+			&sSavedMode[i], false);
 		if (result != B_OK)
 			status = result;
 	}
+	printf("r5windows: mode back to %dx%d: %s\n",
+		sSavedMode[current].virtual_width, sSavedMode[current].virtual_height,
+		strerror(status));
+	fflush(stdout);
 	sModeSaved = false;
 
 	/* R5 leaves windows where they were when the screen shrinks: bring
@@ -798,7 +827,7 @@ do_requests()
 		r5host_window_request* request
 			= &sArea->requests[sArea->request_tail % R5HOST_REQUESTS_MAX];
 		status_t result = do_request(request);
-		if (sVerbose) {
+		if (sVerbose || result != B_OK) {
 			printf("r5windows: request %lu what %lu token %ld: %s\n",
 				(unsigned long)request->id, (unsigned long)request->what,
 				(long)request->token, strerror(result));
