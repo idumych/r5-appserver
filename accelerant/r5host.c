@@ -157,16 +157,37 @@ r5h_get_accelerant_device_info(accelerant_device_info* info)
 }
 
 
-/*!	The index of the mode of this size, or -1. */
-static int
-find_mode(uint32 width, uint32 height)
+/*!	The seamless mode's size (r5host sets it to Renku's screen size), if
+	there is one and it is not one of kModes; returns false otherwise. */
+static bool
+seamless_size(uint32* width, uint32* height)
 {
 	unsigned i;
+	if (sShared == NULL || sShared->seamless_width == 0
+		|| sShared->seamless_height == 0)
+		return false;
+	for (i = 0; i < SIZE_COUNT; i++) {
+		if (kModes[i][0] == sShared->seamless_width
+			&& kModes[i][1] == sShared->seamless_height)
+			return false;
+	}
+	*width = sShared->seamless_width;
+	*height = sShared->seamless_height;
+	return true;
+}
+
+
+/*!	Whether this display size is offered. */
+static bool
+known_size(uint32 width, uint32 height)
+{
+	unsigned i;
+	uint32 w, h;
 	for (i = 0; i < SIZE_COUNT; i++) {
 		if (kModes[i][0] == width && kModes[i][1] == height)
-			return i;
+			return true;
 	}
-	return -1;
+	return seamless_size(&w, &h) && w == width && h == height;
 }
 
 
@@ -182,10 +203,18 @@ known_space(uint32 space)
 }
 
 
+/*!	kModes in each space, then the seamless size in each space. The
+	app_server asks for the count and then the list: r5host sets the
+	seamless size before R5 starts. The list has the size the last count
+	saw, so a change in between can't overrun the caller's buffer. */
+static uint32 sListWidth, sListHeight;
+
 static uint32
 r5h_accelerant_mode_count(void)
 {
-	return MODE_COUNT;
+	if (!seamless_size(&sListWidth, &sListHeight))
+		sListWidth = sListHeight = 0;
+	return MODE_COUNT + (sListWidth != 0 ? SPACE_COUNT : 0);
 }
 
 
@@ -197,6 +226,8 @@ r5h_get_mode_list(display_mode* modes)
 		make_mode(&modes[i], kModes[i % SIZE_COUNT][0],
 			kModes[i % SIZE_COUNT][1], kSpaces[i / SIZE_COUNT]);
 	}
+	for (i = 0; sListWidth != 0 && i < SPACE_COUNT; i++)
+		make_mode(&modes[MODE_COUNT + i], sListWidth, sListHeight, kSpaces[i]);
 	return B_OK;
 }
 
@@ -209,8 +240,9 @@ bytes_per_pixel(uint32 space)
 
 
 /*!	Checks mode and gives it our timing. The display size is one of
-	kModes; the virtual size may be larger, up to what the frame buffer
-	holds (BWindowScreen games page-flip with move_display_area). */
+	kModes or the seamless size; the virtual size may be larger, up to what
+	the frame buffer holds (BWindowScreen games page-flip with
+	move_display_area). */
 static status_t
 check_mode(display_mode* mode)
 {
@@ -221,7 +253,7 @@ check_mode(display_mode* mode)
 		width = virtualWidth;
 		height = virtualHeight;
 	}
-	if (sShared == NULL || find_mode(width, height) < 0
+	if (sShared == NULL || !known_size(width, height)
 		|| !known_space(mode->space) || virtualWidth < width
 		|| virtualHeight < height
 		|| virtualWidth * bytes_per_pixel(mode->space)

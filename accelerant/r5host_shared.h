@@ -45,9 +45,16 @@ typedef struct r5host_shared {
 	   set by move_display_area. */
 	uint32	virtual_width, virtual_height;
 	uint32	display_x, display_y;
+	/* Seamless mode. r5host sets seamless_width/height to Renku's screen
+	   size before R5 starts (0: none; the frame buffer must hold it); the
+	   accelerant then offers that size too, in every colour space. The
+	   switch to it is r5side's helper (BScreen::SetMode). */
+	uint32	seamless_width, seamless_height;
+	uint32	_reserved[6];	/* for accel (dirty tracking), zero */
 } r5host_shared;
 
-R5HOST_CHECK(shared_size, sizeof(r5host_shared) == 892);
+R5HOST_CHECK(shared_size, sizeof(r5host_shared) == 924);
+R5HOST_CHECK(shared_seamless, offsetof(r5host_shared, seamless_width) == 892);
 R5HOST_CHECK(shared_cursor, offsetof(r5host_shared, cursor_hot_x) == 32);
 R5HOST_CHECK(shared_palette, offsetof(r5host_shared, palette) == 108);
 R5HOST_CHECK(shared_display, offsetof(r5host_shared, display_y) == 888);
