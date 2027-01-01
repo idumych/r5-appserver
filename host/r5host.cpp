@@ -1093,6 +1093,8 @@ main()
 		window->Hide();
 	window->Show();
 
+	input_port();
+		// now, so that R5's input add-on finds it at once
 	sClipToR5 = create_port(8, R5HOST_CLIP_TO_R5_PORT);
 	sClipToRenku = create_port(8, R5HOST_CLIP_TO_RENKU_PORT);
 	static BMessenger windowMessenger(window);

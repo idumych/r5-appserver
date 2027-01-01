@@ -80,8 +80,11 @@ public:
 		fFootprint(frame),
 		fFromR5(false),
 		fMinimized(false),
-		fR5Minimized(false)
+		fR5Minimized(false),
+		fCreated(system_time())
 	{
+		fR5Frame.Set(info.frame_left, info.frame_top, info.frame_right,
+			info.frame_bottom);
 		fView = new SeamlessView(Bounds(), owner->Mirror());
 		AddChild(fView);
 		strlcpy(fTitle, info.title, sizeof(fTitle));
@@ -96,6 +99,8 @@ public:
 	//!	Follows R5: title, place, minimized. Call with the window locked.
 	void Update(const r5host_window& info, BRect frame)
 	{
+		fR5Frame.Set(info.frame_left, info.frame_top, info.frame_right,
+			info.frame_bottom);
 		if (strcmp(fTitle, info.title) != 0) {
 			strlcpy(fTitle, info.title, sizeof(fTitle));
 			SetTitle(fTitle);
@@ -124,6 +129,10 @@ public:
 	{
 		switch (message->what) {
 			case B_MOUSE_DOWN:
+				// The click goes to R5 (which raises its window there) and
+				// activates this one: Renku doesn't with first clicks.
+				if (fListed && !IsActive())
+					Activate();
 				fView->SetMouseEventMask(B_POINTER_EVENTS,
 					B_NO_POINTER_HISTORY);
 				// fall through
@@ -166,6 +175,10 @@ public:
 		if (!active || !fListed)
 			return;
 		fView->MakeFocus(true);
+		if (system_time() - fCreated < 500000) {
+			// Renku activates a window it shows: not the user's doing.
+			return;
+		}
 		if (fMinimized) {
 			// Deskbar brings back a minimized window by activating it.
 			fMinimized = false;
@@ -188,6 +201,20 @@ public:
 		BWindow::Minimize(minimize);
 	}
 
+	/*!	Moved on the Renku side (scripting, a window manager; R5's own moves
+		come from Update(), which sets fFootprint first): R5 moves it too. */
+	virtual void FrameMoved(BPoint where)
+	{
+		BPoint now = Frame().LeftTop();
+		if (where != now || now == fFootprint.LeftTop())
+			return;	// an older move, or ours
+		BPoint delta = now - fFootprint.LeftTop();
+		fOwner->Request(R5HOST_REQUEST_MOVE_RESIZE, fToken,
+			(int32)(fR5Frame.left + delta.x), (int32)(fR5Frame.top + delta.y),
+			(int32)(fR5Frame.right + delta.x),
+			(int32)(fR5Frame.bottom + delta.y));
+	}
+
 	//!	Closed from Renku: R5 closes it, as with its close box.
 	virtual bool QuitRequested()
 	{
@@ -202,9 +229,11 @@ private:
 	int32			fToken;
 	bool			fListed;
 	BRect			fFootprint;
+	BRect			fR5Frame;		// R5's content frame
 	bool			fFromR5;
 	bool			fMinimized;		// here, as last asked
 	bool			fR5Minimized;	// as R5 showed it last
+	bigtime_t		fCreated;
 	char			fTitle[R5HOST_TITLE_MAX];
 	SeamlessView*	fView;
 };
@@ -312,6 +341,11 @@ Seamless::Start()
 		| ((uint32)desktop.green << 8) | desktop.blue;
 	fArea->desktop_color = color != 0 ? color : 0x010101;
 		// 0 means "leave R5's alone"
+	// r5windows shows R5's Deskbar again if this team dies in seamless
+	// mode.
+	thread_info thread;
+	get_thread_info(find_thread(NULL), &thread);
+	fArea->host_team = thread.team;
 	fArea->enabled = 1;
 	fListValid = false;
 	fOrderCount = 0;
@@ -484,7 +518,9 @@ Seamless::Sync()
 	bool seen[R5HOST_WINDOWS_MAX];
 	memset(seen, 0, sizeof(seen));
 	int32 created = -1;
-	for (int32 i = 0; i < fListCount; i++) {
+	// Back to front: Renku activates a window it shows, so the frontmost
+	// is shown last and R5's order stays as it is.
+	for (int32 i = fListCount - 1; i >= 0; i--) {
 		const r5host_window& info = fList[i];
 		if (!Wanted(info))
 			continue;
