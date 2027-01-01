@@ -16,6 +16,10 @@ table moves the app_server's memory areas below Renku's kernel.
 
 ![The R5 desktop in a Renku window](docs/screenshot.png)
 
+In seamless mode each R5 window is a window of its own on the Renku desktop:
+
+![R5's StyledEdit, Terminal and Pulse as Renku windows](docs/seamless.png)
+
 ## You need your own BeOS 5
 
 This project ships no Be files. You supply a BeOS 5 CD image (.cue/.bin
@@ -46,7 +50,8 @@ Details and options: [docs/INSTALL.md](docs/INSTALL.md).
 | Keyboard and mouse | works | works |
 | Tracker windows, Be menu | works | works |
 | Sound and MIDI (media_server, audio_server, midi_server) | works | works (test tones, MediaPlayer, MidiPlayer) |
-| Scripted acceptance sessions ([docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)) | passed | not yet run |
+| Scripted acceptance sessions ([ACCEPTANCE.md](docs/ACCEPTANCE.md), [ACCEPTANCE-x64.md](docs/ACCEPTANCE-x64.md)) | passed | passed |
+| Seamless windows | works | works (`tests/seamless64.sh` all pass) |
 | `tests/smoke.sh` / `tests/smoke64.sh` | all pass | all pass |
 | Package install, `r5setup` from the CD, "BeOS R5" from the Deskbar | works | works |
 
@@ -129,6 +134,34 @@ outside r5run) and may do anything the user may: an R5 shell whose PATH
 reaches /boot/system/bin runs Renku's mkdir, which can write in
 /boot/system. On 64-bit r5run's file calls keep the same rules.
 
-Goal 2, R5 apps as seamless windows on the Renku desktop, comes later.
+## Seamless windows
+
+Command+Shift+S in any R5 window (or `hey application/x-vnd.idumych-r5host
+r5sl`) switches between the R5 desktop in one window and seamless mode,
+where each R5 window is a Renku window of its own and R5's desktop and
+Deskbar are hidden. R5's screen takes the size of Renku's screen, and
+switching back restores R5's screen mode and brings every R5 window back
+into view. The choice is remembered in `~/config/settings/r5host_settings`
+(`seamless 0|1`; `R5HOST_SEAMLESS=1` overrides it).
+
+- Windows stack, activate, move, resize, zoom, minimize and close from
+  either side, and Renku's Deskbar lists each R5 window.
+- Frames: `seamless_frame auto|renku|r5` in the same file
+  (`R5HOST_SEAMLESS_FRAME` overrides it; at run time
+  `hey application/x-vnd.idumych-r5host r5sl with frame=renku`).
+  `renku` gives each window Renku's own tab and border; `r5` keeps R5's
+  exact tab and border. `auto`, the default, picks `r5` only on a
+  composited Renku desktop and `renku` otherwise, because without a
+  compositor the strip beside R5's tab can't be made see-through (it shows
+  Renku's desktop colour).
+- The composited `r5` frame is written but untested: no test machine here
+  has a composited desktop.
+- After changing the frame style while R5 runs, an inactive R5 window can
+  come back below another app's Renku window; clicking it fixes it.
+- Deskbar shows the R5 windows under "r5host", not "BeOS R5".
+- Files dropped from Renku onto an R5 window arrive as in window mode
+  (R5's StyledEdit ignores drops on its text, as on BeOS).
+- A small R5 program, `r5windows` (tools/r5windows.cpp), keeps the list
+  of R5 windows for the host. On 64-bit it wakes on R5's window events.
 
 Technical notes: [NOTES.md](NOTES.md). Licence: MIT.

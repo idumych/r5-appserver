@@ -134,8 +134,13 @@ launch beos/system/Deskbar
 # r5windows keeps the R5 window list for r5host's seamless mode
 # (tools/r5windows.cpp); it idles until r5host turns seamless mode on.
 # It is an R5 program, so it runs from R5_ROOT: install or update it there.
+# A 64-bit build can't compile it, so start the installed copy then.
 if [ -f "$HERE/build/r5windows" ]; then
 	cmp -s "$HERE/build/r5windows" "$R5_ROOT/beos/system/servers/r5windows" ||
 		cp "$HERE/build/r5windows" "$R5_ROOT/beos/system/servers/r5windows"
+fi
+if [ -f "$R5_ROOT/beos/system/servers/r5windows" ]; then
 	launch beos/system/servers/r5windows
+else
+	echo "run-r5: no r5windows in $R5_ROOT, seamless mode unavailable" >&2
 fi
