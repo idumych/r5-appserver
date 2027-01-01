@@ -73,6 +73,22 @@ After updating the package, "BeOS R5" refreshes the shim and add-ons in
 The desktop (Tracker icons, Deskbar) is up about 6 seconds after
 `run-r5.sh` starts, the first time and after.
 
+## Uninstall
+
+Stop the R5 world first (Shut Down in R5's Be menu, or `stop-r5.sh`), then:
+
+    pkgman uninstall r5world
+
+That removes the programs. The R5 files `r5setup` made stay in `/boot/r5`,
+because they are your copy of BeOS and may hold your R5 documents
+(`/boot/r5/home`). Delete that folder yourself if you want them gone:
+
+    rm -rf /boot/r5
+
+If pkgman refuses with "the system package "haiku" would have to go", the
+system's own packages disagree with each other: any uninstall is refused
+then, not just r5world's. Bring the system up to date first (`pkgman full-sync`).
+
 ## Sound
 
 R5's own media_server, mixer and multi_audio add-on run in the R5 world.
