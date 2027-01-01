@@ -193,9 +193,11 @@ typedef struct r5host_window {
 	uint32	flags;			/* window flags (B_NOT_MOVABLE, ...) */
 	uint32	look;			/* window_look (B_TITLED_WINDOW_LOOK ...), 0 if unknown */
 	uint32	minimized;		/* 1: minimized (window_info is_mini) */
-	uint32	hidden;			/* 1: Hide()n (show_hide_level > 0) */
+	uint32	hidden;			/* 1: Hide()n (show_hide_level > 0, not minimized) */
 	int32	show_hide_level;
-	/* The content area, as window_info gives it (BWindow::Frame()). */
+	/* The content area (BWindow::Frame()). R5's window_info frame is the
+	   whole footprint, tab height included; r5windows takes the border and
+	   tab off. */
 	int32	frame_left, frame_top, frame_right, frame_bottom;
 	/* What R5 draws outside it: the border widths on each side (top is the
 	   border under the tab) and the tab, in screen coordinates (inclusive;
