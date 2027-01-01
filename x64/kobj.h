@@ -163,6 +163,9 @@ area_id r5_map_frame_buffer(void);
 /*	Ends the R5 world, never Renku (kobj_team.c). */
 void kobj_drag_check(port_id port, int32 code, const void* buffer,
 	size_t size);
+/*	Window wake-ups for seamless mode, in the app_server (kobj_windows.c). */
+void kobj_windows_check(port_id port, int32 code, const void* buffer,
+	size_t size);
 void kobj_shutdown(int reboot) __attribute__((noreturn));
 
 #endif	/* KOBJ_H */

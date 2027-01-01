@@ -52,8 +52,9 @@ static void
 print_list(void)
 {
 	const char* kinds[] = { "", " DESKTOP", " DESKBAR" };
-	printf("serial %u heartbeat %u enabled %u screen %dx%d workspace %d/%d"
-		" active %d count %d\n", sCopy.serial, sCopy.heartbeat, sCopy.enabled,
+	printf("serial %u heartbeat %u events %u enabled %u screen %dx%d"
+		" workspace %d/%d active %d count %d\n", sCopy.serial, sCopy.heartbeat,
+		sCopy.event_serial, sCopy.enabled,
 		sCopy.screen_width, sCopy.screen_height, sCopy.workspace,
 		sCopy.workspace_count, sCopy.active_token, sCopy.count);
 	for (int i = 0; i < sCopy.count && i < R5HOST_WINDOWS_MAX; i++) {

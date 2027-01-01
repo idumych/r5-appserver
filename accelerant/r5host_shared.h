@@ -270,7 +270,16 @@ typedef struct r5host_windows {
 	/* Set by r5host along with enabled: its team. If that team is gone,
 	   r5windows acts as if enabled were 0 (shows Deskbar again). */
 	uint32	host_team;
-	uint32	_reserved[6];
+	/* Wake-ups for r5windows. On 64-bit the app_server's r5run
+	   (x64/kobj_windows.c) bumps event_serial and releases event_sem
+	   (created by r5windows; 0 or less: none) whenever the app_server tells an
+	   R5 window it has events (activation, moves, mouse, keys...), so
+	   r5windows reads the list when something happens instead of
+	   polling. r5host should release event_sem too after queueing a
+	   request, so it is carried out at once. */
+	uint32	event_serial;
+	int32	event_sem;
+	uint32	_reserved[4];
 } r5host_windows;
 
 R5HOST_CHECK(windows_list, offsetof(r5host_windows, windows) == 48);
@@ -281,6 +290,8 @@ R5HOST_CHECK(windows_desktop_color, offsetof(r5host_windows, desktop_color)
 		+ R5HOST_REQUESTS_MAX * sizeof(r5host_window_request));
 R5HOST_CHECK(windows_host_team, offsetof(r5host_windows, host_team)
 	== offsetof(r5host_windows, desktop_color) + 4);
+R5HOST_CHECK(windows_events, offsetof(r5host_windows, event_serial)
+	== offsetof(r5host_windows, desktop_color) + 8);
 R5HOST_CHECK(windows_size, sizeof(r5host_windows)
 	== offsetof(r5host_windows, desktop_color) + 32);
 

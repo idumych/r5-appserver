@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <unistd.h>
 
 #include "../accelerant/r5host_shared.h"
@@ -87,6 +88,7 @@ struct app_info {
 class BRoster {
 public:
 	status_t GetRunningAppInfo(team_id team, app_info* info) const;
+	status_t GetActiveAppInfo(app_info* info) const;
 };
 extern const BRoster* be_roster;
 
@@ -436,6 +438,67 @@ window_kind(const r5host_window* window)
 }
 
 
+/* What a quick look saw: the token order and the frontmost windows'
+   window_info, so that a wake-up that changed nothing (mouse moves, most
+   of them) costs three app_server calls instead of a full read. */
+#define QUICK_WINDOWS	2
+#define QUICK_INFO		(offsetof(window_info, name) + 128)
+static int32 sQuickTokens[256];
+static int32 sQuickCount = -1;
+static char sQuickInfo[QUICK_WINDOWS][QUICK_INFO];
+
+
+/* Records window_info for quick slot i; returns true if it differs. */
+static bool
+quick_info(int32 i, const window_info* info)
+{
+	char copy[QUICK_INFO];
+	memset(copy, 0, sizeof(copy));
+	if (info != NULL) {
+		size_t length = strlen(info->name);
+		size_t size = offsetof(window_info, name) + length + 1;
+		memcpy(copy, info, size < QUICK_INFO ? size : QUICK_INFO);
+	}
+	bool changed = memcmp(copy, sQuickInfo[i], QUICK_INFO) != 0;
+	memcpy(sQuickInfo[i], copy, QUICK_INFO);
+	return changed;
+}
+
+
+static bool
+quick_tokens(const int32* tokens, int32 count)
+{
+	if (count > 256)
+		count = 256;
+	bool changed = count != sQuickCount
+		|| memcmp(tokens, sQuickTokens, count * sizeof(int32)) != 0;
+	memcpy(sQuickTokens, tokens, count * sizeof(int32));
+	sQuickCount = count;
+	return changed;
+}
+
+
+/* True if the token order or one of the frontmost windows changed since
+   the last look or full read. */
+static bool
+quick_changed()
+{
+	int32 count = 0;
+	int32* tokens = get_token_list(-1, &count);
+	if (tokens == NULL)
+		return true;
+	bool changed = quick_tokens(tokens, count);
+	for (int32 i = 0; i < QUICK_WINDOWS; i++) {
+		window_info* info = i < count ? get_window_info(tokens[i]) : NULL;
+		if (quick_info(i, info))
+			changed = true;
+		free(info);
+	}
+	free(tokens);
+	return changed;
+}
+
+
 /* Reads R5's window list into sList; returns the active token. */
 static int32
 read_list()
@@ -446,10 +509,21 @@ read_list()
 	int32* tokens = get_token_list(-1, &count);
 	if (tokens == NULL)
 		return -1;
+	quick_tokens(tokens, count);
+	for (int32 i = count; i < QUICK_WINDOWS; i++)
+		quick_info(i, NULL);
 	int32 workspace = sWorkspace = current_workspace();
 	int32 active = -1;
+	team_id activeTeam = -1;
+	{
+		app_info info;
+		if (be_roster->GetActiveAppInfo(&info) == B_OK)
+			activeTeam = info.team;
+	}
 	for (int32 i = 0; i < count && sCount < R5HOST_WINDOWS_MAX; i++) {
 		window_info* info = get_window_info(tokens[i]);
+		if (i < QUICK_WINDOWS)
+			quick_info(i, info);
 		if (info == NULL)
 			continue;
 		if (info->team == (team_id)sArea->helper_team) {
@@ -489,12 +563,13 @@ read_list()
 			window->look = window_look(extra);
 		set_decoration(window);
 
-		/* R5 keeps no "active" flag in window_info: the active window is
-		   the frontmost normal one shown on this workspace. */
-		if (active < 0 && window->kind == R5HOST_WINDOW_NORMAL
+		/* R5 keeps no "active" flag in window_info. The registrar knows
+		   the active app: its frontmost window shown on this workspace
+		   is the active window. */
+		if (active < 0 && window->team == activeTeam
+			&& window->kind == R5HOST_WINDOW_NORMAL
 			&& !window->minimized && !window->hidden
-			&& (window->workspaces & (1UL << workspace)) != 0
-			&& window->feel == 0)
+			&& (window->workspaces & (1UL << workspace)) != 0)
 			active = window->token;
 	}
 	free(tokens);
@@ -913,6 +988,7 @@ open_area()
 	memset(windows, 0, sizeof(r5host_windows));
 	windows->version = R5HOST_WINDOWS_VERSION;
 	windows->active_token = -1;
+	windows->event_sem = create_sem(0, "r5windows events");
 	thread_info thread;
 	get_thread_info(find_thread(NULL), &thread);
 	windows->helper_team = thread.team;
@@ -936,12 +1012,23 @@ main(int argc, char** argv)
 	barrier();
 	sArea->magic = R5HOST_WINDOWS_MAGIC;
 
-	/* On: every 30 ms while things move, 100 ms once they have been
-	   still for a second. Off: the list once a second (Deskbar and
-	   desktop state), requests four times a second (the mode switch). */
+	/* With wake-ups from r5run (64-bit) and seamless on: when the
+	   app_server has events for a window, a quick look (token order and
+	   the two frontmost windows) every 30 ms while they come and for
+	   150 ms after (menus and new windows show up a little after the
+	   click), and a full read if it saw a change; otherwise a full read
+	   every 500 ms as a safety net; off, once a second. Between reads it wakes every 50 ms for requests (at
+	   once if r5host releases event_sem after queueing one).
+	   Without events (32-bit): on, every 30 ms while things move, 100 ms
+	   once they have been still for a second; off, the list once a second
+	   and requests four times a second. */
 	bigtime_t lastRead = 0, lastScreen = system_time(), lastChange = 0;
+	bigtime_t fastUntil = 0, lastLook = 0;
+	uint32 lastEvent = 0;
+	bool wasEnabled = false;
 	while (true) {
 		bool enabled = sArea->enabled != 0;
+		bool events = sArea->event_serial != 0;
 		bigtime_t now = system_time();
 		/* r5host gone with seamless on: follow_enabled() puts R5 back. */
 		if (enabled && sEnabled && now - lastScreen >= 1000000
@@ -951,20 +1038,44 @@ main(int argc, char** argv)
 			read_screen();
 			lastScreen = now;
 		}
-		if (enabled || sEnabled || now - lastRead >= 1000000) {
+		bool read;
+		if (events) {
+			uint32 event = sArea->event_serial;
+			if (event != lastEvent) {
+				lastEvent = event;
+				if (enabled)
+					fastUntil = now + 150000;
+			}
+			read = enabled != wasEnabled
+				|| now - lastRead >= (enabled ? 500000 : 1000000);
+			if (!read && now < fastUntil && now - lastLook >= 30000) {
+				lastLook = now;
+				read = quick_changed();
+			}
+		} else
+			read = enabled || sEnabled || now - lastRead >= 1000000;
+		if (read) {
 			if (publish(read_list()))
 				lastChange = now;
 			follow_enabled();
 			lastRead = now;
 		}
+		wasEnabled = enabled;
 		if (do_requests()) {
 			read_screen();
 			publish(read_list());
 			lastRead = lastChange = lastScreen = system_time();
+			fastUntil = lastRead + 150000;
 		}
 		sArea->heartbeat++;
-		snooze(!enabled ? 250000
-			: system_time() - lastChange < 1000000 ? 30000 : 100000);
+		if (events) {
+			bigtime_t wait = system_time() < fastUntil ? 30000
+				: enabled ? 50000 : 250000;
+			acquire_sem_etc(sArea->event_sem, 1, B_RELATIVE_TIMEOUT, wait);
+		} else {
+			snooze(!enabled ? 250000
+				: system_time() - lastChange < 1000000 ? 30000 : 100000);
+		}
 	}
 	return 0;
 }

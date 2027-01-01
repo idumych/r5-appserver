@@ -513,8 +513,27 @@ From R5's Terminal, stty, sh and telnet binaries:
 - BScreen::SetMode(i, ...) on the current workspace changes what GetMode returns for the others,
   so r5windows reads every workspace's mode before it sets any. R5 doesn't move windows back on
   screen when the screen shrinks; RESTORE_MODE does that by scripting "Frame".
-- Cost: each poll is one get_token_list plus one get_window_info per window. With 7 windows:
-  - every 30 ms, about 3% CPU for r5windows plus 3% for its app_server thread (Renku top);
-  - after a second with no change, it polls every 100 ms;
-  - while seamless is off, it reads the list once a second and checks requests every 250 ms.
+- Window events: R5's app_server does not send B_WINDOW_ACTIVATED, B_WINDOW_MOVED or mouse and
+  key events as BMessages over the window's port. It puts them in a queue it shares with the
+  window, and writes only a 22-byte "_EVP" message (port code 1) to wake the window. On 64-bit,
+  x64/kobj_windows.c counts those writes in the app_server's r5run (event_serial, event_sem).
+  So the active window can't be read from those messages. r5windows takes the frontmost shown
+  window of the registrar's active app (BRoster::GetActiveAppInfo).
+- Cost: a full read is one get_token_list plus one get_window_info per window, about 0.3 ms of
+  app_server round trip each under r5run.
+  - With wake-ups (64-bit, seamless on): on each wake-up, a quick look (token order and the two
+    frontmost windows' window_info) every 30 ms while they come and for 150 ms after. A full
+    read follows only if the quick look changed, plus a full read every 500 ms as a safety net.
+  - Without (32-bit): a full read every 30 ms for a second after a change, then every 100 ms.
+  - Seamless off: once a second.
+- CPU with 7 windows, seamless on, measured with get_team_usage_info over 10 s (r5windows /
+  the R5 app_server):
+
+  | Case | Before (polling) | After (wake-ups) |
+  |---|---|---|
+  | Idle | 0.85% / 1.18% | 0.29% / 0.52% |
+  | 60 Hz mouse moves through r5host's input port | 0.84% / 1.91% | 1.05% / 2.06% |
+
+  With seamless off and the same mouse moves: 0.42% / 1.41%. Under constant mouse motion the
+  quick looks cost a little more than slow polling; in return, changes are seen at once.
 - tests/r5windump (a Renku program) prints the area and puts requests in the ring.
