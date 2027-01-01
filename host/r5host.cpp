@@ -12,6 +12,11 @@
 #include <Clipboard.h>
 #include <Cursor.h>
 #include <Entry.h>
+#include <FindDirectory.h>
+#include <Menu.h>
+#include <MenuBar.h>
+#include <MenuItem.h>
+#include <Path.h>
 #include <String.h>
 #include <MessageRunner.h>
 #include <Screen.h>
@@ -25,7 +30,7 @@
 
 #include <InterfaceDefs.h>
 
-#include "../accelerant/r5host_shared.h"
+#include "r5host.h"
 
 
 // The frame buffer has room for the largest mode r5host.accelerant offers.
@@ -34,163 +39,209 @@ static const uint32 kRefresh = 'rfsh';
 static const uint32 kFromR5 = 'r5cl';
 
 static port_id sClipToR5 = -1, sClipToRenku = -1;
+static r5host_shared* sShared = NULL;
 static r5host_drag* sDrag = NULL;
 
 
+//!	Faster than Renku's memcmp, which goes byte by byte.
+static bool
+SameRow(const uint32* a, const uint32* b, uint32 count)
+{
+	uint32 i = 0;
+	for (; i + 4 <= count; i += 4) {
+		if (((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2])
+				| (a[i + 3] ^ b[i + 3])) != 0)
+			return false;
+	}
+	for (; i < count; i++) {
+		if (a[i] != b[i])
+			return false;
+	}
+	return true;
+}
+
+
+FrameMirror::FrameMirror(r5host_shared* shared)
+	:
+	fShared(shared),
+	fBitmap(NULL),
+	fShadow(NULL),
+	fSpace(B_RGB32),
+	fPaletteSerial(0),
+	fBandCount(0)
+{
+}
+
+
+FrameMirror::~FrameMirror()
+{
+	delete fBitmap;
+	free(fShadow);
+}
+
+
+BRect
+FrameMirror::Band(int32 index) const
+{
+	return BRect(0, fFirst[index], fBitmap->Bounds().right, fLast[index]);
+}
+
+
+//!	Row y changed: joins the last band if it is close, else starts one.
+void
+FrameMirror::AddRow(uint32 y)
+{
+	int32 row = (int32)y;
+	if (fBandCount > 0 && (row - fLast[fBandCount - 1] <= 8
+			|| fBandCount == kMaxBands)) {
+		fLast[fBandCount - 1] = row;
+		return;
+	}
+	fFirst[fBandCount] = fLast[fBandCount] = row;
+	fBandCount++;
+}
+
+
+/*!	Copies R5's frame buffer. Returns false when R5 switched to another
+	mode, after resizing the bitmap.
+*/
+bool
+FrameMirror::Refresh(bool redrawAll)
+{
+	fBandCount = 0;
+	uint32 width = fShared->width, height = fShared->height;
+	bool same = fBitmap != NULL
+		&& fBitmap->Bounds().IntegerWidth() + 1 == (int32)width
+		&& fBitmap->Bounds().IntegerHeight() + 1 == (int32)height;
+	if (!same) {
+		delete fBitmap;
+		fBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
+	}
+	uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
+	uint32 paletteSerial = fShared->palette_serial;
+	bool redraw = !same || redrawAll || space != fSpace
+		|| (space == B_CMAP8 && paletteSerial != fPaletteSerial);
+	fSpace = space;
+	fPaletteSerial = paletteSerial;
+	if (space != B_RGB32)
+		return RefreshConverted(width, height, redraw) && same;
+	// Copy only the rows that changed: when R5 is idle, neither r5host
+	// nor Renku's app_server does any work.
+	const uint8* source = DisplayStart();
+	uint8* target = (uint8*)fBitmap->Bits();
+	for (uint32 y = 0; y < height; y++) {
+		const uint8* from = source + y * fShared->bytes_per_row;
+		uint8* to = target + y * fBitmap->BytesPerRow();
+		if (!redraw && SameRow((const uint32*)from, (const uint32*)to, width))
+			continue;
+		memcpy(to, from, width * 4);
+		AddRow(y);
+	}
+	return same;
+}
+
+
+/*!	15, 16 and 8 bit modes (BWindowScreen games): rows are compared
+	with a copy of R5's last frame, and the changed ones converted. */
+bool
+FrameMirror::RefreshConverted(uint32 width, uint32 height, bool redraw)
+{
+	uint32 rowBytes = fShared->bytes_per_row;
+	if (fShadow == NULL)
+		fShadow = (uint8*)malloc(fShared->size);
+	if (fShadow == NULL)
+		return false;
+	uint32 used = fSpace == B_CMAP8 ? width : width * 2;
+	used = (used + 15) & ~15;
+	const uint8* source = DisplayStart();
+	for (uint32 y = 0; y < height; y++) {
+		const uint8* from = source + y * rowBytes;
+		uint8* shadow = fShadow + y * rowBytes;
+		if (!redraw && SameRow((const uint32*)from,
+				(const uint32*)shadow, used / 4))
+			continue;
+		memcpy(shadow, from, used);
+		ConvertRow(shadow, (uint32*)((uint8*)fBitmap->Bits()
+			+ y * fBitmap->BytesPerRow()), width);
+		AddRow(y);
+	}
+	return true;
+}
+
+
+void
+FrameMirror::ConvertRow(const uint8* from, uint32* to, uint32 width)
+{
+	if (fSpace == B_CMAP8) {
+		const uint8* palette = fShared->palette;
+		for (uint32 x = 0; x < width; x++) {
+			const uint8* c = palette + from[x] * 3;
+			to[x] = 0xff000000 | (c[0] << 16) | (c[1] << 8) | c[2];
+		}
+		return;
+	}
+	const uint16* pixels = (const uint16*)from;
+	for (uint32 x = 0; x < width; x++) {
+		uint32 p = pixels[x], r, g, b;
+		if (fSpace == B_RGB16) {
+			r = (p >> 11) & 31;
+			g = (p >> 5) & 63;
+			b = p & 31;
+			g = (g << 2) | (g >> 4);
+		} else {
+			r = (p >> 10) & 31;
+			g = (p >> 5) & 31;
+			b = p & 31;
+			g = (g << 3) | (g >> 2);
+		}
+		r = (r << 3) | (r >> 2);
+		b = (b << 3) | (b >> 2);
+		to[x] = 0xff000000 | (r << 16) | (g << 8) | b;
+	}
+}
+
+
+//!	The shown part of R5's virtual screen (move_display_area).
+const uint8*
+FrameMirror::DisplayStart() const
+{
+	uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
+	uint32 bytes = space == B_CMAP8 ? 1 : space == B_RGB32 ? 4 : 2;
+	return (const uint8*)fShared + fShared->offset
+		+ fShared->display_y * fShared->bytes_per_row
+		+ fShared->display_x * bytes;
+}
+
+
+//!	R5's screen in the "BeOS R5" window.
 class ScreenView : public BView {
 public:
-	ScreenView(BRect frame, r5host_shared* shared)
+	ScreenView(BRect frame, FrameMirror* mirror)
 		: BView(frame, "screen", B_FOLLOW_ALL, B_WILL_DRAW),
-		fShared(shared),
-		fBitmap(NULL),
-		fChanged(false),
-		fShadow(NULL),
-		fSpace(B_RGB32),
-		fPaletteSerial(0)
+		fMirror(mirror)
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 	}
 
-	/*!	Copies R5's frame buffer. Returns false when R5 switched to another
-		mode, after resizing the bitmap: the caller resizes the window.
-	*/
+	//!	Returns false when R5 switched to another mode.
 	bool Refresh()
 	{
-		uint32 width = fShared->width, height = fShared->height;
-		bool same = fBitmap != NULL
-			&& fBitmap->Bounds().IntegerWidth() + 1 == (int32)width
-			&& fBitmap->Bounds().IntegerHeight() + 1 == (int32)height;
-		if (!same) {
-			delete fBitmap;
-			fBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32);
-		}
-		uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
-		uint32 paletteSerial = fShared->palette_serial;
-		bool redraw = !same || space != fSpace
-			|| (space == B_CMAP8 && paletteSerial != fPaletteSerial);
-		fSpace = space;
-		fPaletteSerial = paletteSerial;
-		if (space != B_RGB32)
-			return RefreshConverted(width, height, redraw) && same;
-		// Copy and redraw only the rows that changed: when R5 is idle,
-		// neither r5host nor Renku's app_server does any work.
-		const uint8* source = DisplayStart();
-		uint8* target = (uint8*)fBitmap->Bits();
-		int32 first = -1, last = -1;
-		for (uint32 y = 0; y < height; y++) {
-			const uint8* from = source + y * fShared->bytes_per_row;
-			uint8* to = target + y * fBitmap->BytesPerRow();
-			if (same && SameRow((const uint32*)from, (const uint32*)to, width))
-				continue;
-			memcpy(to, from, width * 4);
-			if (first < 0)
-				first = y;
-			last = y;
-		}
-		fChanged = first >= 0;
-		if (fChanged)
-			Invalidate(BRect(0, first, width - 1, last));
+		bool same = fMirror->Refresh();
+		for (int32 i = 0; i < fMirror->CountBands(); i++)
+			Invalidate(fMirror->Band(i));
 		return same;
-	}
-
-	/*!	15, 16 and 8 bit modes (BWindowScreen games): rows are compared
-		with a copy of R5's last frame, and the changed ones converted. */
-	bool RefreshConverted(uint32 width, uint32 height, bool redraw)
-	{
-		uint32 rowBytes = fShared->bytes_per_row;
-		if (fShadow == NULL)
-			fShadow = (uint8*)malloc(fShared->size);
-		if (fShadow == NULL)
-			return false;
-		uint32 used = fSpace == B_CMAP8 ? width : width * 2;
-		used = (used + 15) & ~15;
-		const uint8* source = DisplayStart();
-		int32 first = -1, last = -1;
-		for (uint32 y = 0; y < height; y++) {
-			const uint8* from = source + y * rowBytes;
-			uint8* shadow = fShadow + y * rowBytes;
-			if (!redraw && SameRow((const uint32*)from,
-					(const uint32*)shadow, used / 4))
-				continue;
-			memcpy(shadow, from, used);
-			ConvertRow(shadow, (uint32*)((uint8*)fBitmap->Bits()
-				+ y * fBitmap->BytesPerRow()), width);
-			if (first < 0)
-				first = y;
-			last = y;
-		}
-		fChanged = first >= 0;
-		if (fChanged)
-			Invalidate(BRect(0, first, width - 1, last));
-		return true;
-	}
-
-	void ConvertRow(const uint8* from, uint32* to, uint32 width)
-	{
-		if (fSpace == B_CMAP8) {
-			const uint8* palette = fShared->palette;
-			for (uint32 x = 0; x < width; x++) {
-				const uint8* c = palette + from[x] * 3;
-				to[x] = 0xff000000 | (c[0] << 16) | (c[1] << 8) | c[2];
-			}
-			return;
-		}
-		const uint16* pixels = (const uint16*)from;
-		for (uint32 x = 0; x < width; x++) {
-			uint32 p = pixels[x], r, g, b;
-			if (fSpace == B_RGB16) {
-				r = (p >> 11) & 31;
-				g = (p >> 5) & 63;
-				b = p & 31;
-				g = (g << 2) | (g >> 4);
-			} else {
-				r = (p >> 10) & 31;
-				g = (p >> 5) & 31;
-				b = p & 31;
-				g = (g << 3) | (g >> 2);
-			}
-			r = (r << 3) | (r >> 2);
-			b = (b << 3) | (b >> 2);
-			to[x] = 0xff000000 | (r << 16) | (g << 8) | b;
-		}
-	}
-
-	//!	The shown part of R5's virtual screen (move_display_area).
-	const uint8* DisplayStart() const
-	{
-		uint32 space = fShared->space != 0 ? fShared->space : B_RGB32;
-		uint32 bytes = space == B_CMAP8 ? 1 : space == B_RGB32 ? 4 : 2;
-		return (const uint8*)fShared + fShared->offset
-			+ fShared->display_y * fShared->bytes_per_row
-			+ fShared->display_x * bytes;
-	}
-
-	//!	Faster than Renku's memcmp, which goes byte by byte.
-	static bool SameRow(const uint32* a, const uint32* b, uint32 count)
-	{
-		for (uint32 i = 0; i < count; i += 4) {
-			if (((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2])
-					| (a[i + 3] ^ b[i + 3])) != 0)
-				return false;
-		}
-		return true;
 	}
 
 	virtual void Draw(BRect updateRect)
 	{
-		DrawBitmap(fBitmap, updateRect, updateRect);
+		DrawBitmap(fMirror->Bitmap(), updateRect, updateRect);
 	}
 
-	const r5host_shared* Shared() const { return fShared; }
-	bool Changed() const { return fChanged; }
+	const r5host_shared* Shared() const { return fMirror->Shared(); }
+	bool Changed() const { return fMirror->Changed(); }
 
 private:
-	r5host_shared*	fShared;
-	BBitmap*		fBitmap;
-	bool			fChanged;
-	uint8*			fShadow;
-	uint32			fSpace;
-	uint32			fPaletteSerial;
+	FrameMirror*	fMirror;
 };
 
 
@@ -208,7 +259,7 @@ input_port()
 
 
 /*!	A pointer event of r5host's own for R5: x, y 0..1 across the screen. */
-static void
+void
 send_pointer(uint32 what, float x, float y, int32 buttons)
 {
 	r5host_event event;
@@ -224,8 +275,8 @@ send_pointer(uint32 what, float x, float y, int32 buttons)
 }
 
 
-static r5host_event
-forward_event(BMessage* message, BView* view)
+r5host_event
+forward_event(BMessage* message, BView* view, BPoint origin)
 {
 	port_id port = input_port();
 	r5host_event event;
@@ -237,11 +288,11 @@ forward_event(BMessage* message, BView* view)
 	BPoint where;
 	if (message->FindPoint("be:view_where", &where) == B_OK
 		|| message->FindPoint("where", &where) == B_OK) {
-		if (message->HasPoint("be:view_where") == false)
-			view->ConvertFromScreen(&where);
-		BRect bounds = view->Bounds();
-		event.x = where.x / (bounds.Width() + 1);
-		event.y = where.y / (bounds.Height() + 1);
+		if (message->HasPoint("be:view_where"))
+			where = view->ConvertToScreen(where);
+		where -= origin;
+		event.x = where.x / sShared->width;
+		event.y = where.y / sShared->height;
 		if (event.x < 0) event.x = 0;
 		if (event.y < 0) event.y = 0;
 		if (event.x > 1) event.x = 1;
@@ -281,12 +332,137 @@ forward_event(BMessage* message, BView* view)
 }
 
 
+/*!	Files dropped at x, y (0..1 across R5's screen): to the r5host_input
+	add-on, which drops them in R5 there. */
+void
+drop_to_r5(BMessage* message, float x, float y)
+{
+	port_id port = find_port(R5HOST_DROP_PORT);
+	if (port < 0)
+		return;
+	size_t size = sizeof(r5host_drop)
+		+ R5HOST_DROP_MAX * sizeof(r5host_drop_entry);
+	uint8* buffer = (uint8*)calloc(1, size);
+	if (buffer == NULL)
+		return;
+	r5host_drop* drop = (r5host_drop*)buffer;
+	r5host_drop_entry* entries = (r5host_drop_entry*)(drop + 1);
+	drop->x = x;
+	drop->y = y;
+	drop->modifiers = modifiers();
+	entry_ref ref;
+	for (int32 i = 0; drop->count < R5HOST_DROP_MAX
+			&& message->FindRef("refs", i, &ref) == B_OK; i++) {
+		if (ref.name == NULL)
+			continue;
+		r5host_drop_entry& entry = entries[drop->count++];
+		entry.device = ref.device;
+		entry.directory = ref.directory;
+		strlcpy(entry.name, ref.name, sizeof(entry.name));
+	}
+	if (drop->count > 0) {
+		write_port_etc(port, R5HOST_DROP_CODE, buffer, sizeof(r5host_drop)
+			+ drop->count * sizeof(r5host_drop_entry), B_RELATIVE_TIMEOUT,
+			1000000);
+	}
+	free(buffer);
+}
+
+
+/*!	R5's hardware cursor (r5host.accelerant) as a Renku cursor. AND/XOR
+	masks as R5's app_server sends them: 0/0 white, 0/1 black, 1/0
+	transparent, 1/1 inverted (shown black). */
+BCursor*
+make_r5_cursor(const r5host_shared* shared)
+{
+	uint8 data[68];
+	memset(data, 0, sizeof(data));
+	data[0] = 16;
+	data[1] = 1;
+	if (shared->cursor_visible) {
+		data[2] = shared->cursor_hot_y;
+		data[3] = shared->cursor_hot_x;
+		for (int i = 0; i < 32; i++) {
+			uint8 andBits = shared->cursor_and[i];
+			uint8 xorBits = shared->cursor_xor[i];
+			data[4 + i] = xorBits;
+			data[36 + i] = ~andBits | xorBits;
+		}
+	}
+	return new BCursor(data);
+}
+
+
+//!	Command+Shift+S switches between the window and seamless mode.
+bool
+is_toggle_key(BMessage* message)
+{
+	if (message->what != B_KEY_DOWN && message->what != B_KEY_UP)
+		return false;
+	int32 mods = 0, raw = 0;
+	message->FindInt32("modifiers", &mods);
+	message->FindInt32("raw_char", &raw);
+	return (mods & (B_COMMAND_KEY | B_SHIFT_KEY | B_CONTROL_KEY
+			| B_OPTION_KEY)) == (B_COMMAND_KEY | B_SHIFT_KEY)
+		&& (raw == 's' || raw == 'S');
+}
+
+
+//!	r5host's settings: "seamless 0|1" in ~/config/settings/r5host_settings.
+static void
+settings_path(char* path, size_t size)
+{
+	BPath settings;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &settings) == B_OK)
+		snprintf(path, size, "%s/r5host_settings", settings.Path());
+	else
+		strlcpy(path, "/boot/home/config/settings/r5host_settings", size);
+}
+
+
+static bool
+load_seamless_setting()
+{
+	const char* env = getenv("R5HOST_SEAMLESS");
+	if (env != NULL)
+		return atoi(env) != 0;
+	char path[B_PATH_NAME_LENGTH];
+	settings_path(path, sizeof(path));
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return false;
+	int value = 0;
+	char line[128];
+	while (fgets(line, sizeof(line), file) != NULL)
+		sscanf(line, "seamless %d", &value);
+	fclose(file);
+	return value != 0;
+}
+
+
+static void
+save_seamless_setting(bool seamless)
+{
+	char path[B_PATH_NAME_LENGTH];
+	settings_path(path, sizeof(path));
+	FILE* file = fopen(path, "w");
+	if (file == NULL)
+		return;
+	fprintf(file, "seamless %d\n", seamless ? 1 : 0);
+	fclose(file);
+}
+
+
 class HostWindow : public BWindow {
 public:
-	HostWindow(r5host_shared* shared)
+	HostWindow(r5host_shared* shared, bool seamless)
 		: BWindow(BRect(0, 0, shared->width - 1, shared->height - 1), "BeOS R5",
 			B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
 				| B_QUIT_ON_WINDOW_CLOSE),
+		fMirror(shared),
+		fSeamless(&fMirror),
+		fWantSeamless(seamless),
+		fWaited(0),
 		fIdle(0),
 		fTick(0),
 		fCursorSerial(0),
@@ -296,7 +472,19 @@ public:
 		fDownX(0),
 		fDownY(0)
 	{
-		fView = new ScreenView(Bounds(), shared);
+		BMenuBar* bar = new BMenuBar(Bounds(), "menu");
+		BMenu* menu = new BMenu("View");
+		fSeamlessItem = new BMenuItem("Seamless windows",
+			new BMessage(kToggleSeamless), 'S', B_SHIFT_KEY);
+		menu->AddItem(fSeamlessItem);
+		fSeamlessItem->SetMarked(seamless);
+		bar->AddItem(menu);
+		AddChild(bar);
+		fMenuHeight = bar->Frame().Height() + 1;
+		ResizeBy(0, fMenuHeight);
+		BRect bounds = Bounds();
+		bounds.top = fMenuHeight;
+		fView = new ScreenView(bounds, &fMirror);
 		AddChild(fView);
 
 		// R5's app_server draws its own cursor: hide Renku's over the view.
@@ -315,8 +503,26 @@ public:
 			frame.top < 28 ? 28 : frame.top);
 	}
 
+	//!	Where R5's screen starts on Renku's.
+	BPoint Origin() const
+	{
+		return fView->ConvertToScreen(B_ORIGIN);
+	}
+
 	virtual void DispatchMessage(BMessage* message, BHandler* handler)
 	{
+		// The menu bar gets its own clicks.
+		if (handler != fView && (message->what == B_MOUSE_DOWN
+				|| message->what == B_MOUSE_UP
+				|| message->what == B_MOUSE_MOVED)) {
+			BWindow::DispatchMessage(message, handler);
+			return;
+		}
+		if (is_toggle_key(message)) {
+			if (message->what == B_KEY_DOWN)
+				PostMessage(kToggleSeamless);
+			return;
+		}
 		switch (message->what) {
 			case B_MOUSE_DOWN:
 			{
@@ -324,7 +530,7 @@ public:
 					B_NO_POINTER_HISTORY);
 				fIdle = 0;
 				fDragging = false;
-				r5host_event event = forward_event(message, fView);
+				r5host_event event = forward_event(message, fView, Origin());
 				fDownX = event.x;
 				fDownY = event.y;
 				return;
@@ -332,7 +538,7 @@ public:
 			case B_MOUSE_MOVED:
 				fIdle = 0;
 				if (!DragOut(message))
-					forward_event(message, fView);
+					forward_event(message, fView, Origin());
 				return;
 			case B_MOUSE_UP:
 				fIdle = 0;
@@ -340,11 +546,11 @@ public:
 					fDragging = false;
 					return;
 				}
-				forward_event(message, fView);
+				forward_event(message, fView, Origin());
 				return;
 			case B_MOUSE_WHEEL_CHANGED:
 				fIdle = 0;
-				forward_event(message, fView);
+				forward_event(message, fView, Origin());
 				return;
 			case B_KEY_DOWN:
 			case B_KEY_UP:
@@ -352,7 +558,7 @@ public:
 			case B_UNMAPPED_KEY_UP:
 			case B_MODIFIERS_CHANGED:
 				fIdle = 0;
-				forward_event(message, fView);
+				forward_event(message, fView, Origin());
 				return;
 		}
 		BWindow::DispatchMessage(message, handler);
@@ -378,7 +584,37 @@ public:
 			DropToR5(message);
 			return;
 		}
+		if (message->what == kToggleSeamless) {
+			// "on" (bool) sets the mode, without it the mode switches.
+			bool on;
+			if (message->FindBool("on", &on) != B_OK)
+				on = !fWantSeamless;
+			if (on == fWantSeamless)
+				return;
+			fWantSeamless = on;
+			save_seamless_setting(fWantSeamless);
+			if (fWantSeamless)
+				StartSeamless();
+			else
+				StopSeamless();
+			return;
+		}
 		if (message->what == kRefresh) {
+			if (fSeamless.IsRunning()) {
+				// After a second without changes, look at the frame 8
+				// times a second instead of 30; the window list always.
+				bool look = fIdle <= 30 || (++fTick & 3) == 0;
+				fIdle = fSeamless.Tick(look) ? 0 : fIdle + 1;
+				return;
+			}
+			if (fWantSeamless && (++fWaited % 10) == 0)
+				StartSeamless();
+			if (IsHidden() && !fSeamless.IsRunning() && fWaited > 600) {
+				// r5windows never came: show R5 in the window.
+				fprintf(stderr, "r5host: no R5 window list, no seamless "
+					"mode\n");
+				Show();
+			}
 			UpdateCursor();
 			// After a second without changes or input, look 8 times a
 			// second instead of 30.
@@ -386,13 +622,53 @@ public:
 				return;
 			bool sameMode = fView->Refresh();
 			fIdle = fView->Changed() ? 0 : fIdle + 1;
-			if (!sameMode) {
-				const r5host_shared* shared = fView->Shared();
-				ResizeTo(shared->width - 1, shared->height - 1);
-				Place();
-			}
+			if (!sameMode)
+				FitMode();
 		} else
 			BWindow::MessageReceived(message);
+	}
+
+	void FitMode()
+	{
+		const r5host_shared* shared = fView->Shared();
+		if (Bounds().Width() + 1 == shared->width
+			&& Bounds().Height() + 1 == shared->height + fMenuHeight)
+			return;
+		ResizeTo(shared->width - 1, shared->height - 1 + fMenuHeight);
+		Place();
+	}
+
+	void StartSeamless()
+	{
+		fSeamlessItem->SetMarked(true);
+		if (fSeamless.IsRunning() || !fSeamless.Available()
+			|| !fSeamless.Start())
+			return;
+		fWaited = 0;
+		if (!IsHidden())
+			Hide();
+	}
+
+	void StopSeamless()
+	{
+		fSeamlessItem->SetMarked(false);
+		if (fSeamless.IsRunning())
+			fSeamless.Stop();
+		fMirror.Refresh(true);
+		FitMode();
+		fView->Invalidate();
+		fCursorSerial = 0;
+		if (IsHidden())
+			Show();
+		Activate();
+	}
+
+	virtual bool QuitRequested()
+	{
+		fSeamless.SetQuitting();
+		if (fSeamless.IsRunning())
+			fSeamless.Stop();
+		return BWindow::QuitRequested();
 	}
 
 	/*!	R5's hardware cursor (r5host.accelerant) as the Renku pointer over the
@@ -405,22 +681,9 @@ public:
 		if (serial == fCursorSerial)
 			return;
 		fCursorSerial = serial;
-		uint8 data[68];
-		memset(data, 0, sizeof(data));
-		data[0] = 16;
-		data[1] = 1;
-		if (shared->cursor_visible) {
-			data[2] = shared->cursor_hot_y;
-			data[3] = shared->cursor_hot_x;
-			for (int i = 0; i < 32; i++) {
-				uint8 andBits = shared->cursor_and[i];
-				uint8 xorBits = shared->cursor_xor[i];
-				data[4 + i] = xorBits;
-				data[36 + i] = ~andBits | xorBits;
-			}
-		}
-		BCursor cursor(data);
-		fView->SetViewCursor(&cursor);
+		BCursor* cursor = make_r5_cursor(shared);
+		fView->SetViewCursor(cursor);
+		delete cursor;
 	}
 
 	/*!	The pointer left the window with a button held while an R5 program
@@ -491,39 +754,9 @@ public:
 	//	them in R5 at the same point.
 	void DropToR5(BMessage* message)
 	{
-		port_id port = find_port(R5HOST_DROP_PORT);
-		if (port < 0)
-			return;
-		BPoint where = message->DropPoint();
-		fView->ConvertFromScreen(&where);
-		BRect bounds = fView->Bounds();
-
-		size_t size = sizeof(r5host_drop)
-			+ R5HOST_DROP_MAX * sizeof(r5host_drop_entry);
-		uint8* buffer = (uint8*)calloc(1, size);
-		if (buffer == NULL)
-			return;
-		r5host_drop* drop = (r5host_drop*)buffer;
-		r5host_drop_entry* entries = (r5host_drop_entry*)(drop + 1);
-		drop->x = where.x / (bounds.Width() + 1);
-		drop->y = where.y / (bounds.Height() + 1);
-		drop->modifiers = modifiers();
-		entry_ref ref;
-		for (int32 i = 0; drop->count < R5HOST_DROP_MAX
-				&& message->FindRef("refs", i, &ref) == B_OK; i++) {
-			if (ref.name == NULL)
-				continue;
-			r5host_drop_entry& entry = entries[drop->count++];
-			entry.device = ref.device;
-			entry.directory = ref.directory;
-			strlcpy(entry.name, ref.name, sizeof(entry.name));
-		}
-		if (drop->count > 0) {
-			write_port_etc(port, R5HOST_DROP_CODE, buffer, sizeof(r5host_drop)
-				+ drop->count * sizeof(r5host_drop_entry), B_RELATIVE_TIMEOUT,
-				1000000);
-		}
-		free(buffer);
+		BPoint where = message->DropPoint() - Origin();
+		drop_to_r5(message, where.x / fView->Shared()->width,
+			where.y / fView->Shared()->height);
 		Activate();
 	}
 
@@ -564,6 +797,12 @@ public:
 	}
 
 private:
+	FrameMirror	fMirror;
+	Seamless	fSeamless;
+	bool		fWantSeamless;
+	int32		fWaited;
+	float		fMenuHeight;
+	BMenuItem*	fSeamlessItem;
 	BString		fLastFromR5;
 	ScreenView*	fView;
 	int32		fIdle;
@@ -770,18 +1009,50 @@ stop_r5_world()
 }
 
 
+//!	Quitting r5host (Deskbar's Quit) closes the seamless windows too.
+class R5HostApp : public BApplication {
+public:
+	R5HostApp() : BApplication("application/x-vnd.idumych-r5host") {}
+
+	virtual bool QuitRequested()
+	{
+		Seamless::SetQuitting();
+		return BApplication::QuitRequested();
+	}
+
+	//!	'r5sl' (optional bool "on") from scripts: to the "BeOS R5" window.
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what == kToggleSeamless && fHost.IsValid()) {
+			fHost.SendMessage(message);
+			return;
+		}
+		BApplication::MessageReceived(message);
+	}
+
+	BMessenger	fHost;
+};
+
+
 int
 main()
 {
 	uint32 width, height;
-	BApplication app("application/x-vnd.idumych-r5host");
+	R5HostApp app;
 	default_mode(&width, &height);
 	seed_app_server_settings(width, height);
 	seed_key_map();
 
-	uint32 bytesPerRow = kMaxWidth * 4;
+	// Room for the largest window mode and for seamless mode, where R5's
+	// screen has the size of Renku's.
+	BRect screen = BScreen().Frame();
+	uint32 screenWidth = screen.IntegerWidth() + 1;
+	uint32 screenHeight = screen.IntegerHeight() + 1;
+	uint32 maxWidth = max_c(kMaxWidth, screenWidth);
+	uint32 maxHeight = max_c(kMaxHeight, screenHeight);
+	uint32 bytesPerRow = maxWidth * 4;
 	uint32 offset = B_PAGE_SIZE;
-	size_t size = (offset + bytesPerRow * kMaxHeight + B_PAGE_SIZE - 1)
+	size_t size = (offset + bytesPerRow * maxHeight + B_PAGE_SIZE - 1)
 		& ~(size_t)(B_PAGE_SIZE - 1);
 	void* address;
 	area_id area = create_area(R5HOST_AREA_NAME, &address, B_ANY_ADDRESS,
@@ -792,11 +1063,14 @@ main()
 		return 1;
 	}
 	r5host_shared* shared = (r5host_shared*)address;
+	sShared = shared;
 	shared->width = width;
 	shared->height = height;
 	shared->bytes_per_row = bytesPerRow;
 	shared->offset = offset;
-	shared->size = bytesPerRow * kMaxHeight;
+	shared->size = bytesPerRow * maxHeight;
+	shared->seamless_width = screenWidth;
+	shared->seamless_height = screenHeight;
 	shared->space = B_RGB32;
 	shared->magic = R5HOST_MAGIC;
 
@@ -811,12 +1085,19 @@ main()
 		sDrag->magic = R5HOST_DRAG_MAGIC;
 	}
 
-	HostWindow* window = new HostWindow(shared);
+	// In seamless mode the window stays hidden (its thread runs) until the
+	// R5 window list is there.
+	bool seamless = load_seamless_setting();
+	HostWindow* window = new HostWindow(shared, seamless);
+	if (seamless)
+		window->Hide();
 	window->Show();
 
 	sClipToR5 = create_port(8, R5HOST_CLIP_TO_R5_PORT);
 	sClipToRenku = create_port(8, R5HOST_CLIP_TO_RENKU_PORT);
 	static BMessenger windowMessenger(window);
+	Seamless::SetHost(windowMessenger);
+	app.fHost = windowMessenger;
 	be_clipboard->StartWatching(windowMessenger);
 	resume_thread(spawn_thread(clipboard_reader, "clipboard from R5",
 		B_NORMAL_PRIORITY, &windowMessenger));

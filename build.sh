@@ -13,7 +13,7 @@ if [ "$(getarch)" = x86_64 ]; then
 	# gcc 2.95 binaries: build them on 32-bit Renku with
 	# "build.sh addons" and copy them into build/.
 	W="-O2 -Wall -Wno-multichar -Wno-format-truncation"
-	g++ $W -o build/r5host host/r5host.cpp -lbe
+	g++ $W -o build/r5host host/r5host.cpp host/seamless.cpp -lbe
 	gcc $W -o build/r5shot host/r5shot.c
 	g++ $W -o build/r5audio media/r5audio.cpp -lbe -lmedia
 	gcc $W -o build/r5retag tools/r5retag.c
@@ -33,7 +33,7 @@ gcc -O2 -Wall -o build/layoutcheck tests/layoutcheck.c
 [ "$1" = addons ] && exit 0
 
 gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/r5paths.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c shim/tty.c shim/karea.c
-g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp -lbe
+g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp host/seamless.cpp -lbe
 gcc -O2 -Wall -o build/r5shot host/r5shot.c
 g++ -O2 -Wall -Wno-multichar -o build/r5audio media/r5audio.cpp -lbe -lmedia
 gcc -O2 -Wall -o build/r5retag tools/r5retag.c
