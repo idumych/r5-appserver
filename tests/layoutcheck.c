@@ -61,6 +61,7 @@ main(void)
 	F(r5host_windows, windows); F(r5host_windows, request_head);
 	F(r5host_windows, request_tail); F(r5host_windows, requests);
 	F(r5host_windows, desktop_color); F(r5host_windows, host_team);
+	F(r5host_windows, event_serial); F(r5host_windows, event_sem);
 	S(r5audio_ring);
 	F(r5audio_ring, magic); F(r5audio_ring, frames); F(r5audio_ring, rate);
 	F(r5audio_ring, write_pos); F(r5audio_ring, read_pos);
