@@ -262,6 +262,15 @@ main(int argc, char** argv, char** envp)
 		_kshutdown_(false);
 		return 99;
 	}
+	if (argc > 1 && strcmp(argv[1], "cwd") == 0) {
+		/* started in R5_ROOT (cd /boot/r5; r5run kobjtest cwd) */
+		char cwd[B_PATH_NAME_LENGTH];
+		const char* got = getcwd(cwd, sizeof(cwd));
+		printf("%s   started in R5_ROOT, getcwd is /boot (%s)\n",
+			got != NULL && strcmp(got, "/boot") == 0 ? "ok " : "FAIL",
+			got != NULL ? got : "none");
+		return got != NULL && strcmp(got, "/boot") == 0 ? 0 : 1;
+	}
 	if (argc > 1 && strcmp(argv[1], "env") == 0) {
 		const char* value = env_value(envp, "KOBJTEST_VAR");
 		return value != NULL && strcmp(value, "yes") == 0 ? 0 : 3;
@@ -426,6 +435,27 @@ main(int argc, char** argv, char** envp)
 	CHECK("real_time_clock is now",
 		real_time_clock() > 1700000000UL
 		&& (bigtime_t)real_time_clock() == real_time_clock_usecs() / 1000000);
+
+	{
+		/* R5's /boot is R5_ROOT: getcwd there is what BApplication puts in
+		   B_ARGV_RECEIVED's "cwd", which Tracker needs to open a folder */
+		char here[B_PATH_NAME_LENGTH], cwd[B_PATH_NAME_LENGTH];
+		const char* atBoot;
+		const char* atBeos;
+		getcwd(here, sizeof(here));
+		atBoot = chdir("/boot") == 0 ? getcwd(cwd, sizeof(cwd)) : NULL;
+		CHECK("getcwd in R5's /boot is /boot",
+			atBoot != NULL && strcmp(atBoot, "/boot") == 0);
+		{
+			struct stat st;
+			CHECK("in /boot, relative beos/bin is R5's",
+				stat("beos/bin/ls", &st) == 0);
+		}
+		atBeos = chdir("/boot/beos") == 0 ? getcwd(cwd, sizeof(cwd)) : NULL;
+		CHECK("getcwd in /boot/beos is /boot/beos",
+			atBeos != NULL && strcmp(atBeos, "/boot/beos") == 0);
+		chdir(here);
+	}
 
 	/* signals and teams */
 	signal(SIGUSR1, usr1_handler);

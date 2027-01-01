@@ -1718,6 +1718,20 @@ KOBJ_CALL(_kgrant_)
 static void __attribute__((constructor))
 kobj_init(void)
 {
+	/* Started in R5_ROOT (run-r5.sh does), which is R5's /boot: R5 sees
+	   Renku's /boot as its /boot (fs), and getcwd() finds no name for
+	   R5_ROOT itself. Without a cwd, BApplication sends B_ARGV_RECEIVED
+	   without "cwd", and R5's Tracker ignores it. */
+	{
+		const char* root = getenv("R5_ROOT");
+		struct stat here, rootStat;
+		if (root == NULL || root[0] == '\0')
+			root = "/boot/r5";
+		if (stat(".", &here) == 0 && stat(root, &rootStat) == 0
+			&& here.st_dev == rootStat.st_dev
+			&& here.st_ino == rootStat.st_ino)
+			chdir("/boot");
+	}
 	become_tty_session_leader();
 	if (r5_map_frame_buffer != NULL)
 		r5_map_frame_buffer();
