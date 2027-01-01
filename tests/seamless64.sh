@@ -1,0 +1,125 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Seamless mode test on 64-bit Renku (x86_64, r5run), run in a VM with
+# R5_ROOT installed, build.sh and x64/build.sh done and build/seamlessprobe
+# built (g++ -o build/seamlessprobe tests/seamlessprobe.cpp -lbe).
+# Part 1 starts the world in a window, opens StyledEdit and Terminal and
+# switches to seamless mode at run time ('r5sl' to r5host); part 2 starts
+# the world in seamless mode (R5HOST_SEAMLESS=1). Checks:
+#   R5's screen size equals Renku's; one r5host window per visible R5
+#   window, at its frame including the tab; each shows the frame buffer's
+#   pixels; switching back gives one window, R5's previous mode and every
+#   R5 window on R5's screen (StyledEdit is first moved where the windowed
+#   mode doesn't reach); no crash reports.
+# Stops a running R5 world first, and the world at the end. r5host's
+# settings file is put back as it was. One PASS/FAIL line per check;
+# exits 1 on any failure.
+# usage: sh tests/seamless64.sh
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+R5_ROOT=${R5_ROOT:-/boot/r5}
+LOG=${LOG:-/tmp/r5}
+PROBE=$ROOT/build/seamlessprobe
+HOST=application/x-vnd.idumych-r5host
+SETTINGS=$(finddir B_USER_SETTINGS_DIRECTORY)/r5host_settings
+export R5_ROOT LOG
+failed=0
+
+check() {	# check NAME COMMAND...
+	name=$1; shift
+	if "$@"; then echo "PASS $name"; else echo "FAIL $name"; failed=1; fi
+}
+
+wait_until() {	# wait_until SECONDS COMMAND...
+	n=$1; shift
+	while [ "$n" -gt 0 ]; do
+		"$@" > /dev/null 2>&1 && return 0
+		sleep 1; n=$((n - 1))
+	done
+	"$@"	# once more, with its output
+}
+
+r5_team_running() {
+	ps | awk -v p="$R5_ROOT/$1" '$1 ~ /r5run$/ && $2 == p { f = 1 } END { exit !f }'
+}
+
+world_up() { r5_team_running beos/system/Deskbar && r5_team_running beos/system/Tracker; }
+
+# seamless on|off: r5host's run-time switch.
+seamless() {
+	[ "$1" = on ] && on=true || on=false
+	hey "$HOST" r5sl with on=$on > /dev/null 2>&1
+}
+
+start_world() {
+	sh "$ROOT/stop-r5.sh"; sleep 1
+	sh "$ROOT/run-r5.sh" > "$LOG/seamless-run.log" 2>&1
+	wait_until 60 world_up > /dev/null
+	sleep 5
+}
+
+open_apps() {
+	sh "$ROOT/run-r5.sh" beos/apps/StyledEdit > /dev/null 2>&1
+	sh "$ROOT/run-r5.sh" beos/apps/Terminal > /dev/null 2>&1
+	sleep 4
+}
+
+# The R5 screen size now: "W H".
+r5_size() { "$PROBE" list | awk '/^R5 screen/ { split($3, s, "x"); print s[1], s[2] }'; }
+
+# Moves R5's StyledEdit window (through its r5host window) to the bottom
+# right of Renku's screen, beyond a smaller windowed mode.
+move_styled_edit() {
+	set -- $(r5_size)
+	hey "$HOST" set Frame of Window '"Untitled 1"' to \
+		"BRect($(($1 - 200)),$(($2 - 120)),$(($1 - 1)),$(($2 - 1)))" > /dev/null 2>&1
+}
+
+seamless_checks() {	# seamless_checks PART
+	check "$1: R5 screen size equals Renku's" wait_until 25 "$PROBE" size
+	check "$1: one r5host window per R5 window, same frame" wait_until 10 "$PROBE" windows
+	sleep 1
+	check "$1: r5host windows show the frame buffer" wait_until 5 "$PROBE" pixels
+}
+
+[ -x "$PROBE" ] || { echo "seamless: build $PROBE first"; exit 1; }
+saved_settings=
+[ -f "$SETTINGS" ] && saved_settings=$(cat "$SETTINGS")
+rm -f "$LOG"/crash-*.log
+
+# Part 1: windowed start, switch at run time, switch back.
+echo "seamless 0" > "$SETTINGS"
+unset R5HOST_SEAMLESS
+start_world
+check "part 1: world started in a window" world_up
+windowed=$(r5_size)
+echo "  windowed mode: $windowed"
+open_apps
+seamless on
+seamless_checks "part 1"
+move_styled_edit
+sleep 2
+check "part 1: StyledEdit moved (r5host window frame -> R5)" wait_until 5 "$PROBE" windows
+seamless off
+check "part 1: back to one window, R5 mode $windowed, windows on screen" \
+	wait_until 25 "$PROBE" single $windowed
+
+# Part 2: start in seamless mode.
+export R5HOST_SEAMLESS=1
+start_world
+check "part 2: world started in seamless mode" world_up
+open_apps
+seamless_checks "part 2"
+
+sh "$ROOT/stop-r5.sh"
+if [ -n "$saved_settings" ]; then
+	echo "$saved_settings" > "$SETTINGS"
+else
+	rm -f "$SETTINGS"
+fi
+ls "$LOG"/crash-audio_server-*.log > /dev/null 2>&1 &&
+	echo "note: audio_server crashed (known, see NOTES.md Sound)"
+check "no crash reports" [ -z "$(ls "$LOG"/crash-*.log 2>/dev/null \
+	| grep -v /crash-audio_server-)" ]
+
+[ $failed = 0 ] && echo "seamless: all passed" || echo "seamless: FAILED"
+exit $failed

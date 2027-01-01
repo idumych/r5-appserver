@@ -20,6 +20,7 @@ if [ "$(getarch)" = x86_64 ]; then
 	gcc $W -o build/r5setup tools/r5setup.c
 	gcc $W -o build/r5fbtest tests/r5fbtest.c x64/r5fb.c
 	gcc $W -o build/layoutcheck tests/layoutcheck.c
+	g++ $W -o build/seamlessprobe tests/seamlessprobe.cpp -lbe
 	exit 0
 fi
 

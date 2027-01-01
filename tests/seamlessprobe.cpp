@@ -1,0 +1,362 @@
+/*
+ * Copyright 2026, Ian Dumych.
+ * SPDX-License-Identifier: MIT
+ *
+ * seamlessprobe: checks seamless mode from the Renku side (tests/seamless64.sh).
+ * It reads r5host's frame buffer area, r5windows' window list ("r5host
+ * windows"), r5host's own windows (by scripting) and the real screen.
+ *
+ * usage: seamlessprobe list              print everything
+ *        seamlessprobe size              R5's screen == Renku's screen
+ *        seamlessprobe windows           one r5host window per visible R5
+ *                                        window, at its footprint
+ *        seamlessprobe pixels [PERCENT]  each such window on screen shows
+ *                                        the frame buffer (default 97%)
+ *        seamlessprobe single W H        windowed: R5 is W x H, only the
+ *                                        "BeOS R5" window is shown, every R5
+ *                                        window is at least partly on R5's
+ *                                        screen
+ * Exit status 0 when the check passes.
+ */
+
+#include <Application.h>
+#include <Bitmap.h>
+#include <Messenger.h>
+#include <Screen.h>
+#include <String.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../accelerant/r5host_shared.h"
+
+static const char* kHostSignature = "application/x-vnd.idumych-r5host";
+static const char* kHostTitle = "BeOS R5";	// r5host's own window
+
+static r5host_shared* sShared;
+static r5host_windows sList;	// a consistent copy
+
+
+struct HostWindow {
+	BRect	frame;
+	bool	hidden;
+	BString	title;
+};
+
+
+static void*
+clone(const char* name)
+{
+	area_id source = find_area(name);
+	void* address;
+	if (source < 0 || clone_area("seamlessprobe", &address, B_ANY_ADDRESS,
+			B_READ_AREA, source) < 0)
+		return NULL;
+	return address;
+}
+
+
+static bool
+attach()
+{
+	sShared = (r5host_shared*)clone(R5HOST_AREA_NAME);
+	if (sShared == NULL || sShared->magic != R5HOST_MAGIC) {
+		printf("  no r5host frame buffer\n");
+		return false;
+	}
+	const r5host_windows* list = (const r5host_windows*)clone(
+		R5HOST_WINDOWS_AREA);
+	if (list == NULL || list->magic != R5HOST_WINDOWS_MAGIC) {
+		printf("  no \"%s\" area\n", R5HOST_WINDOWS_AREA);
+		return false;
+	}
+	// The seqlock (r5host_shared.h): retry while odd or changed.
+	for (int i = 0; i < 1000; i++) {
+		uint32 serial = list->serial;
+		if ((serial & 1) == 0) {
+			__sync_synchronize();
+			memcpy(&sList, list, sizeof(sList));
+			__sync_synchronize();
+			if (list->serial == serial)
+				return true;
+		}
+		snooze(1000);
+	}
+	printf("  window list never settled\n");
+	return false;
+}
+
+
+//!	R5 windows that seamless mode shows: normal, visible, on this workspace.
+static bool
+shown(const r5host_window& w)
+{
+	return w.kind == R5HOST_WINDOW_NORMAL && !w.minimized && !w.hidden
+		&& (w.workspaces & (1u << sList.workspace)) != 0;
+}
+
+
+//!	The window's footprint: the frame grown by the borders, and the tab.
+static BRect
+footprint(const r5host_window& w)
+{
+	BRect r(w.frame_left - w.border_left, w.frame_top - w.border_top,
+		w.frame_right + w.border_right, w.frame_bottom + w.border_bottom);
+	if (w.tab_right >= w.tab_left)
+		r = r | BRect(w.tab_left, w.tab_top, w.tab_right, w.tab_bottom);
+	return r;
+}
+
+
+static status_t
+get_property(BMessenger& target, const char* property, int32 index,
+	BMessage* reply)
+{
+	BMessage message(B_GET_PROPERTY);
+	message.AddSpecifier(property);
+	message.AddSpecifier("Window", index);
+	return target.SendMessage(&message, reply, 1000000, 1000000);
+}
+
+
+//!	r5host's windows, by scripting. Returns how many, or -1.
+static int32
+host_windows(HostWindow* windows, int32 max)
+{
+	BMessenger host(kHostSignature);
+	if (!host.IsValid()) {
+		printf("  r5host not running\n");
+		return -1;
+	}
+	BMessage count(B_COUNT_PROPERTIES), reply;
+	count.AddSpecifier("Window");
+	int32 n = 0;
+	if (host.SendMessage(&count, &reply, 1000000, 1000000) != B_OK
+		|| reply.FindInt32("result", &n) != B_OK)
+		return -1;
+	int32 found = 0;
+	for (int32 i = 0; i < n && found < max; i++) {
+		BMessage frame, hidden, title;
+		HostWindow& w = windows[found];
+		if (get_property(host, "Frame", i, &frame) != B_OK
+			|| frame.FindRect("result", &w.frame) != B_OK)
+			continue;
+		bool isHidden = true;
+		if (get_property(host, "Hidden", i, &hidden) == B_OK)
+			hidden.FindBool("result", &isHidden);
+		w.hidden = isHidden;
+		const char* t = "";
+		if (get_property(host, "Title", i, &title) == B_OK)
+			title.FindString("result", &t);
+		w.title = t;
+		found++;
+	}
+	return found;
+}
+
+
+static void
+print_rect(const char* what, BRect r)
+{
+	printf("%s %d,%d-%d,%d", what, (int)r.left, (int)r.top, (int)r.right,
+		(int)r.bottom);
+}
+
+
+static int
+list()
+{
+	BRect screen = BScreen().Frame();
+	printf("R5 screen %ux%u space %#x, Renku screen %dx%d\n", sShared->width,
+		sShared->height, (unsigned)sShared->space,
+		screen.IntegerWidth() + 1, screen.IntegerHeight() + 1);
+	printf("r5windows: enabled %u, workspace %d, active %d, %d windows\n",
+		sList.enabled, sList.workspace, sList.active_token, sList.count);
+	for (int32 i = 0; i < sList.count && i < R5HOST_WINDOWS_MAX; i++) {
+		const r5host_window& w = sList.windows[i];
+		printf("  R5 %d kind %u%s%s ", w.token, w.kind,
+			w.minimized ? " minimized" : "", w.hidden ? " hidden" : "");
+		print_rect("footprint", footprint(w));
+		printf(" \"%s\"\n", w.title);
+	}
+	HostWindow windows[128];
+	int32 count = host_windows(windows, 128);
+	printf("r5host: %d windows\n", count);
+	for (int32 i = 0; i < count; i++) {
+		printf("  %s ", windows[i].hidden ? "hidden" : "shown ");
+		print_rect("frame", windows[i].frame);
+		printf(" \"%s\"\n", windows[i].title.String());
+	}
+	return 0;
+}
+
+
+static int
+check_size()
+{
+	BRect screen = BScreen().Frame();
+	printf("  R5 %ux%u, Renku %dx%d\n", sShared->width, sShared->height,
+		screen.IntegerWidth() + 1, screen.IntegerHeight() + 1);
+	return sShared->width == (uint32)screen.IntegerWidth() + 1
+		&& sShared->height == (uint32)screen.IntegerHeight() + 1 ? 0 : 1;
+}
+
+
+static int
+check_windows()
+{
+	HostWindow windows[128];
+	int32 count = host_windows(windows, 128);
+	if (count < 0)
+		return 1;
+	int bad = 0, r5shown = 0, hostShown = 0;
+	for (int32 i = 0; i < count; i++) {
+		if (windows[i].hidden)
+			continue;
+		if (windows[i].title == kHostTitle) {
+			printf("  r5host's \"%s\" window is shown\n", kHostTitle);
+			bad++;
+			continue;
+		}
+		hostShown++;
+	}
+	for (int32 i = 0; i < sList.count && i < R5HOST_WINDOWS_MAX; i++) {
+		const r5host_window& w = sList.windows[i];
+		if (!shown(w))
+			continue;
+		r5shown++;
+		BRect want = footprint(w);
+		bool found = false;
+		for (int32 j = 0; j < count && !found; j++)
+			found = !windows[j].hidden && windows[j].frame == want;
+		if (!found) {
+			printf("  no r5host window for \"%s\" ", w.title);
+			print_rect("at", want);
+			printf("\n");
+			bad++;
+		}
+	}
+	printf("  %d R5 windows shown, %d r5host windows shown\n", r5shown,
+		hostShown);
+	return bad == 0 && r5shown == hostShown && r5shown > 0 ? 0 : 1;
+}
+
+
+/*!	The share of rect's pixels where the screen shows what the frame buffer
+	has (RGB32 only). Renku windows above an R5 window lower it. */
+static float
+match(BBitmap* screen, BRect rect)
+{
+	rect = rect & screen->Bounds()
+		& BRect(0, 0, sShared->width - 1, sShared->height - 1);
+	if (!rect.IsValid())
+		return 0;
+	const uint8* fb = (const uint8*)sShared + sShared->offset;
+	int32 same = 0, total = 0;
+	for (int32 y = (int32)rect.top; y <= (int32)rect.bottom; y++) {
+		const uint32* a = (const uint32*)(fb + y * sShared->bytes_per_row);
+		const uint32* b = (const uint32*)((const uint8*)screen->Bits()
+			+ y * screen->BytesPerRow());
+		for (int32 x = (int32)rect.left; x <= (int32)rect.right; x++) {
+			same += ((a[x] ^ b[x]) & 0xffffff) == 0;
+			total++;
+		}
+	}
+	return total > 0 ? 100.0f * same / total : 0;
+}
+
+
+static int
+check_pixels(float minimum)
+{
+	if (sShared->space != B_RGB32) {
+		printf("  R5 is not in B_RGB32\n");
+		return 1;
+	}
+	BBitmap* screen = NULL;
+	if (BScreen().GetBitmap(&screen, false) != B_OK || screen == NULL
+		|| screen->ColorSpace() != B_RGB32) {
+		printf("  can't read the screen\n");
+		return 1;
+	}
+	int bad = 0, n = 0;
+	for (int32 i = 0; i < sList.count && i < R5HOST_WINDOWS_MAX; i++) {
+		const r5host_window& w = sList.windows[i];
+		if (!shown(w))
+			continue;
+		float percent = match(screen, footprint(w));
+		printf("  \"%s\": %.1f%% of the pixels match\n", w.title, percent);
+		bad += percent < minimum;
+		n++;
+	}
+	delete screen;
+	return bad == 0 && n > 0 ? 0 : 1;
+}
+
+
+static int
+check_single(uint32 width, uint32 height)
+{
+	int bad = 0;
+	if (sShared->width != width || sShared->height != height) {
+		printf("  R5 is %ux%u, not %ux%u\n", sShared->width, sShared->height,
+			width, height);
+		bad++;
+	}
+	HostWindow windows[128];
+	int32 count = host_windows(windows, 128), shownCount = 0;
+	for (int32 i = 0; i < count; i++) {
+		if (windows[i].hidden)
+			continue;
+		shownCount++;
+		// R5's screen, under r5host's menu bar.
+		if (windows[i].title != kHostTitle
+			|| windows[i].frame.IntegerWidth() + 1 != (int32)width
+			|| windows[i].frame.IntegerHeight() + 1 < (int32)height) {
+			print_rect("  r5host window", windows[i].frame);
+			printf(" \"%s\" shown\n", windows[i].title.String());
+			bad++;
+		}
+	}
+	if (shownCount != 1) {
+		printf("  %d r5host windows shown, not 1\n", shownCount);
+		bad++;
+	}
+	BRect r5screen(0, 0, width - 1, height - 1);
+	for (int32 i = 0; i < sList.count && i < R5HOST_WINDOWS_MAX; i++) {
+		const r5host_window& w = sList.windows[i];
+		if (!shown(w))
+			continue;
+		// Its top left 20x10 pixels (the tab's start) are on R5's screen.
+		BRect r = footprint(w);
+		BRect grip(r.left, r.top, r.left + 19, r.top + 9);
+		if ((grip & r5screen) != grip) {
+			print_rect("  off R5's screen:", r);
+			printf(" \"%s\"\n", w.title);
+			bad++;
+		}
+	}
+	return bad == 0 ? 0 : 1;
+}
+
+
+int
+main(int argc, char** argv)
+{
+	BApplication app("application/x-vnd.idumych-seamlessprobe");
+	if (argc < 2 || !attach())
+		return 2;
+	if (strcmp(argv[1], "list") == 0)
+		return list();
+	if (strcmp(argv[1], "size") == 0)
+		return check_size();
+	if (strcmp(argv[1], "windows") == 0)
+		return check_windows();
+	if (strcmp(argv[1], "pixels") == 0)
+		return check_pixels(argc > 2 ? atof(argv[2]) : 97);
+	if (strcmp(argv[1], "single") == 0 && argc > 3)
+		return check_single(atoi(argv[2]), atoi(argv[3]));
+	fprintf(stderr, "seamlessprobe: unknown check %s\n", argv[1]);
+	return 2;
+}
