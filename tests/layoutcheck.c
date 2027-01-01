@@ -31,6 +31,7 @@ main(void)
 	F(r5host_shared, palette_serial); F(r5host_shared, palette);
 	F(r5host_shared, virtual_width); F(r5host_shared, virtual_height);
 	F(r5host_shared, display_x); F(r5host_shared, display_y);
+	F(r5host_shared, seamless_width); F(r5host_shared, seamless_height);
 	S(r5host_event);
 	F(r5host_event, what); F(r5host_event, when); F(r5host_event, x);
 	F(r5host_event, y); F(r5host_event, buttons); F(r5host_event, clicks);
