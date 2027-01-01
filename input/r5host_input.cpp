@@ -157,14 +157,18 @@ clipboard_thread(void*)
 		}
 
 		// R5 -> Renku, when R5's clipboard changed and not by us
+		// The count R5's clipboard has at start is not a change. (Checked
+		// before the comparison: when it starts at 0, the first copy in R5
+		// was taken for the start and lost.)
 		uint32 count = be_clipboard->SystemCount();
+		if (first) {
+			first = false;
+			lastCount = count;
+			continue;
+		}
 		if (count == lastCount)
 			continue;
 		lastCount = count;
-		if (first) {
-			first = false;
-			continue;
-		}
 		char* text = r5_clipboard_text(&length);
 		if (text == NULL)
 			continue;
