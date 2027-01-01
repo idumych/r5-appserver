@@ -148,4 +148,133 @@ typedef struct r5host_drag {
 R5HOST_CHECK(drag_when, offsetof(r5host_drag, when) == 8);
 R5HOST_CHECK(drag_size, sizeof(r5host_drag) == 24 + R5HOST_DRAG_MAX * R5HOST_DRAG_PATH);
 
+/* Seamless mode: the R5 window list and requests on it. The R5 helper
+   r5windows (tools/r5windows.cpp, an R5 program started by run-r5.sh)
+   creates this area, fills the list from R5's app_server and carries out
+   the requests; r5host finds and clones it by name. r5windows always runs:
+   it polls slowly until r5host sets enabled, then every ~30 ms.
+
+   The list is a seqlock: r5windows makes serial odd, writes, then makes it
+   even again. A reader copies what it needs and retries if serial was odd
+   or changed meanwhile. serial changes only when something in the list
+   does; heartbeat is bumped on every poll, so r5host can tell the helper
+   is alive.
+
+   Requests: r5host fills requests[request_head % R5HOST_REQUESTS_MAX]
+   (id nonzero and unique, what, token, ...), then increments request_head.
+   r5windows takes them in order, writes result, then done = id, then
+   increments request_tail. A slot is reused after R5HOST_REQUESTS_MAX more
+   requests; r5host must not have more than that outstanding.
+
+   Coordinates are R5 screen pixels, rectangles inclusive (as BRect).
+   All fields are 4 bytes or arrays of bytes: the layout is the same under
+   gcc 2.95 -m32 and gcc 13 x86_64. */
+#define R5HOST_WINDOWS_AREA		"r5host windows"
+#define R5HOST_WINDOWS_MAGIC	0x5235574c	/* 'R5WL' */
+#define R5HOST_WINDOWS_VERSION	1
+#define R5HOST_WINDOWS_MAX		64
+#define R5HOST_REQUESTS_MAX		16
+#define R5HOST_TITLE_MAX		128
+#define R5HOST_SIGNATURE_MAX	256
+
+/* r5host_window.kind */
+enum {
+	R5HOST_WINDOW_NORMAL = 0,
+	R5HOST_WINDOW_DESKTOP,			/* Tracker's desktop window */
+	R5HOST_WINDOW_DESKBAR			/* Deskbar's window (hidden in R5 while enabled) */
+};
+
+typedef struct r5host_window {
+	int32	token;			/* the app_server's token (window_info server_token) */
+	int32	team;
+	uint32	workspaces;		/* bit n: on workspace n (0xffffffff: all) */
+	int32	layer;			/* window_info layer, as R5 gives it */
+	uint32	feel;			/* window_feel */
+	uint32	flags;			/* window flags (B_NOT_MOVABLE, ...) */
+	uint32	look;			/* window_look (B_TITLED_WINDOW_LOOK ...), 0 if unknown */
+	uint32	minimized;		/* 1: minimized (window_info is_mini) */
+	uint32	hidden;			/* 1: Hide()n (show_hide_level > 0) */
+	int32	show_hide_level;
+	/* The content area, as window_info gives it (BWindow::Frame()). */
+	int32	frame_left, frame_top, frame_right, frame_bottom;
+	/* What R5 draws outside it: the border widths on each side (top is the
+	   border under the tab) and the tab, in screen coordinates (inclusive;
+	   tab_right < tab_left if the look has no tab). The window's whole
+	   footprint is the union of the grown frame and the tab. */
+	int32	border_left, border_top, border_right, border_bottom;
+	int32	tab_left, tab_top, tab_right, tab_bottom;
+	uint32	kind;			/* R5HOST_WINDOW_NORMAL, _DESKTOP, _DESKBAR */
+	uint32	has_icon;		/* 1: the icons below are set */
+	char	title[R5HOST_TITLE_MAX];			/* UTF-8, NUL-terminated */
+	char	signature[R5HOST_SIGNATURE_MAX];	/* the app's MIME signature */
+	/* The app's Tracker icons, B_CMAP8 in R5's system palette
+	   (B_TRANSPARENT_8_BIT = 0xff). */
+	uint8	icon_mini[16 * 16];
+	uint8	icon_large[32 * 32];
+} r5host_window;
+
+R5HOST_CHECK(window_frame, offsetof(r5host_window, frame_left) == 40);
+R5HOST_CHECK(window_tab, offsetof(r5host_window, tab_left) == 72);
+R5HOST_CHECK(window_title, offsetof(r5host_window, title) == 96);
+R5HOST_CHECK(window_size, sizeof(r5host_window) == 96 + 128 + 256 + 256 + 1024);
+
+/* r5host_window_request.what */
+enum {
+	R5HOST_REQUEST_ACTIVATE = 1,	/* bring token to front, restore if minimized */
+	R5HOST_REQUEST_MINIMIZE,		/* minimize token */
+	R5HOST_REQUEST_RESTORE,			/* unminimize token (and activate it) */
+	R5HOST_REQUEST_CLOSE,			/* B_QUIT_REQUESTED to the window, as its close box */
+	R5HOST_REQUEST_QUIT_APP,		/* B_QUIT_REQUESTED to team's application */
+	R5HOST_REQUEST_MOVE_RESIZE,		/* set token's content frame to left..bottom */
+	R5HOST_REQUEST_WORKSPACE,		/* switch R5 to workspace left */
+	R5HOST_REQUEST_SET_MODE,		/* BScreen::SetMode to left x top (width x height,
+									   32 bits); the mode before is remembered */
+	R5HOST_REQUEST_RESTORE_MODE		/* back to the mode remembered by SET_MODE */
+};
+
+typedef struct r5host_window_request {
+	uint32	id;				/* set by r5host, nonzero */
+	uint32	what;
+	int32	token;
+	int32	team;			/* R5HOST_REQUEST_QUIT_APP */
+	int32	left, top, right, bottom;
+	int32	result;			/* status_t, set by r5windows */
+	uint32	done;			/* = id once result is set */
+} r5host_window_request;
+
+R5HOST_CHECK(request_size, sizeof(r5host_window_request) == 40);
+
+typedef struct r5host_windows {
+	uint32	magic;			/* set by r5windows once the rest is valid */
+	uint32	version;		/* R5HOST_WINDOWS_VERSION */
+	uint32	enabled;		/* set by r5host: 1 in seamless mode (poll fast,
+							   hide R5's Deskbar; 0 shows it again) */
+	uint32	helper_team;	/* set by r5windows */
+	uint32	heartbeat;		/* bumped by r5windows on every poll */
+	uint32	serial;			/* seqlock, see above */
+	int32	screen_width, screen_height;
+	int32	workspace;		/* R5's current workspace */
+	int32	workspace_count;
+	int32	active_token;	/* the active R5 window, -1 if none */
+	int32	count;			/* windows[0] is frontmost */
+	r5host_window windows[R5HOST_WINDOWS_MAX];
+	uint32	request_head;	/* written by r5host */
+	uint32	request_tail;	/* written by r5windows */
+	r5host_window_request requests[R5HOST_REQUESTS_MAX];
+	/* Set by r5host, used while enabled: R5's desktop colour (0x00RRGGBB;
+	   0 leaves it alone). r5windows sets it in R5 and hides Tracker's
+	   desktop icons, and puts both back when enabled goes to 0. */
+	uint32	desktop_color;
+	uint32	_reserved[7];
+} r5host_windows;
+
+R5HOST_CHECK(windows_list, offsetof(r5host_windows, windows) == 48);
+R5HOST_CHECK(windows_head, offsetof(r5host_windows, request_head)
+	== 48 + R5HOST_WINDOWS_MAX * sizeof(r5host_window));
+R5HOST_CHECK(windows_desktop_color, offsetof(r5host_windows, desktop_color)
+	== 56 + R5HOST_WINDOWS_MAX * sizeof(r5host_window)
+		+ R5HOST_REQUESTS_MAX * sizeof(r5host_window_request));
+R5HOST_CHECK(windows_size, sizeof(r5host_windows)
+	== offsetof(r5host_windows, desktop_color) + 32);
+
 #endif	/* R5HOST_SHARED_H */
