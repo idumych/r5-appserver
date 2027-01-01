@@ -78,9 +78,11 @@ On 64-bit Renku the same desktop and servers run under r5run. Known gaps:
 - If another R5 tree is on the same volume, R5's roster may start servers
   from it (it finds apps by signature across the volume): keep one tree
   (r5setup warns).
-- R5 networking (ftp, telnet, PoorMan, NetPositive) goes through Renku's
-  sockets; R5's own net_server is not used. R5's ping fails (an 8-byte
-  heap overflow in ping itself that R5's malloc happened to survive).
+- Networking: R5 programs use Renku's network directly
+  (R5's net_server isn't needed). NetPositive, PoorMan, ftp, ftpd and
+  telnet work. R5's own `ping` crashes after the first reply: it fills
+  8 bytes past the end of its 32-byte packet buffer (a bug in R5's ping
+  that R5's own libnet happened to hide), so it isn't a Renku problem.
 - Each R5 kernel call costs about 2 µs (a trap through a signal handler);
   the desktop feels normal, but call-heavy programs are slower than on
   32-bit Renku. A faster route (a far call into r5run, about 0.4 µs) is

@@ -247,6 +247,18 @@ set_result(r5_call* call, int32 value)
 }
 
 
+/*!	R5FS_TRACE set: prints opens, reads, seeks, attribute data and
+	directory entries to stderr (debugging). */
+static int
+fs_tracing(void)
+{
+	static int sTracing = -1;
+	if (sTracing < 0)
+		sTracing = getenv("R5FS_TRACE") != NULL;
+	return sTracing;
+}
+
+
 static void
 set_result64(r5_call* call, int64 value)
 {
@@ -585,6 +597,8 @@ read_dir(int fd, uint8* out, size_t size, int32 count, int boot)
 			node = sTopNodes[top].node;
 			sBootListed[fd] |= 1u << top;
 		}
+		if (fs_tracing())
+			fprintf(stderr, "r5fs: readdir %d %s\n", fd, entry->d_name);
 		length = put_dirent(out + used, size - used, device, entry->d_pdev,
 			node, entry->d_pino, entry->d_name);
 		if (length == 0)
@@ -789,8 +803,10 @@ r5sys__kopen_(r5_call* call)
 		return;
 	}
 	const char* path = up_from_top(&fd, r5path, upBuffer, sizeof(upBuffer));
-	set_result(call, opened(_kopen_(fd, path, SARG(2), SARG(3), ARG(4)),
-		r5path));
+	int result = opened(_kopen_(fd, path, SARG(2), SARG(3), ARG(4)), r5path);
+	if (fs_tracing())
+		fprintf(stderr, "r5fs: open %d %s -> %#x\n", fd, r5path, result);
+	set_result(call, result);
 }
 
 
@@ -817,8 +833,14 @@ r5sys__kopen_vn_(r5_call* call)
 			NULL));
 		return;
 	}
-	set_result(call, opened(_kopen_vn_(device, node, name, SARG(4), ARG(5)),
-		NULL));
+	{
+		int result = opened(_kopen_vn_(device, node, name, SARG(4), ARG(5)),
+			NULL);
+		if (fs_tracing())
+			fprintf(stderr, "r5fs: open_vn %lld %s -> %#x\n", (long long)node,
+				name, result);
+		set_result(call, result);
+	}
 }
 
 
@@ -902,9 +924,14 @@ read_write(r5_call* call, off_t pos, int first, int write)
 		data_result(call, status, first + 2);
 		return;
 	}
-	data_result(call, write
-		? _kern_write(SARG(0), pos, buffer, count)
-		: _kern_read(SARG(0), pos, buffer, count), first + 2);
+	{
+		ssize_t result = write ? _kern_write(SARG(0), pos, buffer, count)
+			: _kern_read(SARG(0), pos, buffer, count);
+		if (fs_tracing() && SARG(0) > 2)
+			fprintf(stderr, "r5fs: %s %d %zu -> %zd\n", write ? "write" : "read",
+				(int)SARG(0), count, result);
+		data_result(call, result, first + 2);
+	}
 }
 
 
@@ -961,7 +988,11 @@ void r5sys__kwritev_pos_(r5_call* call) { read_write_vector(call, 1); }
 void
 r5sys__klseek_(r5_call* call)
 {
-	set_result64(call, _kern_seek(SARG(0), arg64(call, 1), SARG(3)));
+	off_t result = _kern_seek(SARG(0), arg64(call, 1), SARG(3));
+	if (fs_tracing())
+		fprintf(stderr, "r5fs: seek %d %lld %d -> %lld\n", (int)SARG(0),
+			(long long)arg64(call, 1), (int)SARG(3), (long long)result);
+	set_result64(call, result);
 }
 
 
@@ -1277,11 +1308,20 @@ static void
 attr_data(r5_call* call, int write)
 {
 	size_t count = ARG(6);
+	ssize_t result;
 	STRING(name, 1);
 	BUFFER(buffer, 5, count, !write);
-	set_result(call, write
+	result = write
 		? _kwrite_attr_(SARG(0), name, ARG(2), arg64(call, 3), buffer, count)
-		: _kread_attr_(SARG(0), name, ARG(2), arg64(call, 3), buffer, count));
+		: _kread_attr_(SARG(0), name, ARG(2), arg64(call, 3), buffer, count);
+	if (fs_tracing()) {
+		struct stat st;
+		fstat(SARG(0), &st);
+		fprintf(stderr, "r5fs: %s_attr fd %d (dev %d ino %lld) %s -> %#lx\n",
+			write ? "write" : "read", (int)SARG(0), (int)st.st_dev,
+			(long long)st.st_ino, name, (long)result);
+	}
+	set_result(call, result);
 }
 
 
