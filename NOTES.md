@@ -469,6 +469,15 @@ From R5's Terminal, stty, sh and telnet binaries:
   frame, r5host's 32-bit words / 64-bit words): 1280x800 0.32 / 0.23, 1920x1080 0.71 / 0.54,
   2560x1440 1.41 / 1.13; a full copy costs 0.22 / 0.45 / 0.96. So 30 Hz at 1920x1080 is about 2% of
   one CPU, the 8 Hz idle poll 0.5%.
+- Test: tests/seamless64.sh (with build/seamlessprobe) on r5x64-4. Windowed start, StyledEdit and
+  Terminal, 'r5sl' on: R5's size = Renku's, one r5host window per shown R5 window at its footprint,
+  screen pixels = frame buffer, an R5 drag of Terminal's tab (r5host_events on "r5host input") moves
+  its r5host window; 'r5sl' off: one "BeOS R5" window, R5 back at 1024x768, Terminal moved back on
+  screen by r5windows; then a start with R5HOST_SEAMLESS=1; no crash reports. Passed 3 runs in a row
+  on accel 605c7fb (host 5f25f1c, r5side 7b1d881). One earlier run (host 2df4849) had 0.4% pixel
+  matches once, not seen again; the probe now saves the screen to /tmp/r5/seamless-screen.ppm then.
+- Pointer: R5's 16x16 cursor over R5 windows, Renku's (larger) hand over Renku's desktop and Deskbar
+  (QEMU screenshots).
 
 ## Seamless mode: the R5 window list (tools/r5windows.cpp; tested on r5x64-2)
 - r5windows is an R5 program (gcc 2.95, R5's libbe, classes declared by hand). It creates the area
