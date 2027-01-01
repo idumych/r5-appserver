@@ -6,7 +6,8 @@
  * does (seqlock copy) and prints it, or puts requests in its ring.
  *   r5windump                     print the list once
  *   r5windump watch [seconds]     print it on every change
- *   r5windump enable 0|1 [color]  set enabled (and desktop_color, hex)
+ *   r5windump enable 0|1 [color [team]]  set enabled (desktop_color, hex;
+ *                                 host_team)
  *   r5windump activate|minimize|restore|close TOKEN
  *   r5windump quit TEAM
  *   r5windump frame TOKEN LEFT TOP RIGHT BOTTOM
@@ -144,6 +145,9 @@ main(int argc, char** argv)
 	} else if (strcmp(command, "enable") == 0) {
 		if (argc > 3)
 			sArea->desktop_color = strtoul(argv[3], NULL, 16);
+		/* "enable 1 color team": host_team, to test r5host going away */
+		if (argc > 4)
+			sArea->host_team = strtoul(argv[4], NULL, 0);
 		sArea->enabled = a;
 	} else if (strcmp(command, "activate") == 0)
 		return request(R5HOST_REQUEST_ACTIVATE, a, 0, 0, 0, 0, 0);
