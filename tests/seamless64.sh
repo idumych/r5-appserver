@@ -29,6 +29,7 @@ PROBE=$ROOT/build/seamlessprobe
 HOST=application/x-vnd.idumych-r5host
 SETTINGS=$(finddir B_USER_SETTINGS_DIRECTORY)/r5host_settings
 export R5_ROOT LOG
+mkdir -p "$LOG"
 failed=0
 
 check() {	# check NAME COMMAND...
