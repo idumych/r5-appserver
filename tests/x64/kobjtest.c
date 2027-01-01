@@ -63,6 +63,34 @@ data_thread(void* data)
 
 
 static volatile int sSignalled;
+static volatile thread_id sIntThread;
+static volatile int sIntCount;
+static sem_id sIntSem;
+
+
+static void
+int_handler(int sig)
+{
+	sIntThread = find_thread(NULL);
+	sIntCount++;
+}
+
+
+/*!	Waits for SIGINT in one of three ways: in snooze, busy, in acquire_sem. */
+static int32
+int_target(void* data)
+{
+	int mode = (int)(long)data;
+	bigtime_t end = system_time() + 2000000;
+	int before = sIntCount;
+	while (sIntCount == before && system_time() < end) {
+		if (mode == 0)
+			snooze(500000);
+		else if (mode == 2)
+			acquire_sem_etc(sIntSem, 1, B_RELATIVE_TIMEOUT, 500000);
+	}
+	return sIntCount != before;
+}
 
 static void
 usr1_handler(int sig)
@@ -404,6 +432,30 @@ main(int argc, char** argv, char** envp)
 	kill(getpid(), SIGUSR1);
 	snooze(10000);
 	CHECK("SIGUSR1 handler runs", sSignalled == SIGUSR1);
+	{
+		/* R5 telnet signals its own tty thread */
+		static const char* kModes[] = { "in snooze", "busy", "in acquire_sem" };
+		int mode;
+		signal(SIGINT, int_handler);
+		sIntSem = create_sem(0, "int sem");
+		for (mode = 0; mode < 3; mode++) {
+			char what[96];
+			int32 got = 0;
+			thread_id thread = spawn_thread(int_target, "int target",
+				B_NORMAL_PRIORITY, (void*)(long)mode);
+			resume_thread(thread);
+			snooze(100000);
+			sIntThread = -1;
+			send_signal(thread, SIGINT);
+			wait_for_thread(thread, &got);
+			snprintf(what, sizeof(what),
+				"SIGINT to another thread %s runs its handler there",
+				kModes[mode]);
+			CHECK(what, got == 1 && sIntThread == thread);
+		}
+		delete_sem(sIntSem);
+		signal(SIGINT, SIG_DFL);
+	}
 	CHECK("kill_team of a Renku team is refused",
 		kill_team(getppid()) == B_NOT_ALLOWED);
 	{
