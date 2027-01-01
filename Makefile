@@ -11,9 +11,9 @@ $(OUT)/r5host.accelerant: accelerant/r5host.c accelerant/r5host_shared.h
 	@mkdir -p $(OUT)
 	gcc -O2 -Wall -shared -fPIC -I/boot/system/develop/headers/os/add-ons/graphics -o $@ accelerant/r5host.c
 
-$(OUT)/r5host: host/r5host.cpp accelerant/r5host_shared.h
+$(OUT)/r5host: host/r5host.cpp host/seamless.cpp host/r5host.h accelerant/r5host_shared.h
 	@mkdir -p $(OUT)
-	g++ -O2 -Wall -o $@ host/r5host.cpp -lbe
+	g++ -O2 -Wall -o $@ host/r5host.cpp host/seamless.cpp -lbe
 
 $(OUT)/r5audio: media/r5audio.cpp media/r5audio_shared.h
 	@mkdir -p $(OUT)

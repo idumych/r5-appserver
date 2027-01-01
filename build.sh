@@ -13,7 +13,7 @@ if [ "$(getarch)" = x86_64 ]; then
 	# gcc 2.95 binaries: build them on 32-bit Renku with
 	# "build.sh addons" and copy them into build/.
 	W="-O2 -Wall -Wno-multichar -Wno-format-truncation"
-	g++ $W -o build/r5host host/r5host.cpp -lbe
+	g++ $W -o build/r5host host/r5host.cpp host/seamless.cpp -lbe
 	gcc $W -o build/r5shot host/r5shot.c
 	g++ $W -o build/r5audio media/r5audio.cpp -lbe -lmedia
 	gcc $W -o build/r5retag tools/r5retag.c
@@ -21,6 +21,7 @@ if [ "$(getarch)" = x86_64 ]; then
 	gcc $W -o build/r5fbtest tests/r5fbtest.c x64/r5fb.c
 	gcc $W -o build/layoutcheck tests/layoutcheck.c
 	g++ $W -o build/seamlessprobe tests/seamlessprobe.cpp -lbe
+	gcc $W -o build/r5windump tests/r5windump.c
 	exit 0
 fi
 
@@ -31,11 +32,20 @@ gcc -O2 -Wall -shared -fPIC -I/boot/system/develop/headers/os/add-ons/graphics -
 # BInputServerDevice resolve from R5's libbe and input_server at load time.
 g++ -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers/os/add-ons/input_server -o build/r5host_input input/r5host_input.cpp
 gcc -O2 -Wall -o build/layoutcheck tests/layoutcheck.c
+# r5windows (seamless mode's window list) is an R5 program: it links
+# against R5's own libbe, from an R5 world made by r5setup.
+R5_LIBBE=${R5_ROOT:-/boot/r5}/lib/libbe.so
+if [ -f "$R5_LIBBE" ]; then
+	g++ -O2 -Wall -Wno-multichar -o build/r5windows tools/r5windows.cpp "$R5_LIBBE"
+else
+	echo "build.sh: no $R5_LIBBE, r5windows not built" >&2
+fi
 [ "$1" = addons ] && exit 0
 
 gcc -O2 -Wall -shared -fPIC -o build/libr5shim.so shim/r5shim.c shim/r5paths.c shim/vfs.c shim/kernel.c shim/notify.c shim/apps.c shim/media.c shim/tty.c shim/karea.c
-g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp -lbe
+g++ -O2 -Wall -Wno-multichar -o build/r5host host/r5host.cpp host/seamless.cpp -lbe
 gcc -O2 -Wall -o build/r5shot host/r5shot.c
 g++ -O2 -Wall -Wno-multichar -o build/r5audio media/r5audio.cpp -lbe -lmedia
 gcc -O2 -Wall -o build/r5retag tools/r5retag.c
 gcc -O2 -Wall -o build/r5setup tools/r5setup.c
+gcc -O2 -Wall -o build/r5windump tests/r5windump.c
