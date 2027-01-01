@@ -193,6 +193,7 @@ struct window_extra {
 	int32	port;			/* the window's looper port and handler token */
 	int32	handler;
 	uint32	look;			/* 0: not asked yet (or no answer) */
+	int32	look_asked;		/* poll number of the last question */
 	int32	seen;			/* poll number it was last seen in */
 };
 
@@ -214,6 +215,7 @@ static int32 sCount;
 static window_extra sWindows[EXTRA_MAX];
 static team_extra sTeams[EXTRA_MAX / 4];
 static int32 sPoll;
+static int32 sWorkspace;
 static bool sVerbose;
 
 /* Seamless on: the state to put back when it goes off. */
@@ -270,8 +272,12 @@ send_to_window(const window_extra* window, BMessage* message, int32* result)
 static uint32
 window_look(window_extra* window)
 {
-	if (window->look != 0)
+	/* A window that doesn't answer (busy, or no BWindow scripting) is
+	   asked again only every 50 polls. */
+	if (window->look != 0
+		|| (window->look_asked != 0 && sPoll - window->look_asked < 50))
 		return window->look;
+	window->look_asked = sPoll;
 	BMessage message(B_GET_PROPERTY);
 	message.AddSpecifier("Look");
 	int32 look;
@@ -440,7 +446,7 @@ read_list()
 	int32* tokens = get_token_list(-1, &count);
 	if (tokens == NULL)
 		return -1;
-	int32 workspace = current_workspace();
+	int32 workspace = sWorkspace = current_workspace();
 	int32 active = -1;
 	for (int32 i = 0; i < count && sCount < R5HOST_WINDOWS_MAX; i++) {
 		window_info* info = get_window_info(tokens[i]);
@@ -520,23 +526,36 @@ print_list(int32 active)
 }
 
 
-/* Publishes sList if it differs from what the area holds. */
+/* The screen size and workspace count change rarely: read once a second
+   and after requests, not on every poll (each is an app_server call). */
+static int32 sScreenWidth, sScreenHeight, sWorkspaceCount;
+
 static void
-publish(int32 active)
+read_screen()
 {
 	screen_id mainScreen = { 0 };
 	BScreen screen(mainScreen);
 	BRect frame = screen.Frame();
-	int32 width = (int32)(frame.right - frame.left + 1);
-	int32 height = (int32)(frame.bottom - frame.top + 1);
-	int32 workspace = current_workspace();
-	int32 workspaces = count_workspaces();
+	sScreenWidth = (int32)(frame.right - frame.left + 1);
+	sScreenHeight = (int32)(frame.bottom - frame.top + 1);
+	sWorkspaceCount = count_workspaces();
+}
+
+
+/* Publishes sList if it differs from what the area holds; returns true
+   if it did. */
+static bool
+publish(int32 active)
+{
+	int32 width = sScreenWidth, height = sScreenHeight;
+	int32 workspace = sWorkspace;
+	int32 workspaces = sWorkspaceCount;
 
 	if (sArea->count == sCount && sArea->active_token == active
 		&& sArea->workspace == workspace && sArea->workspace_count == workspaces
 		&& sArea->screen_width == width && sArea->screen_height == height
 		&& memcmp(sArea->windows, sList, sCount * sizeof(r5host_window)) == 0)
-		return;
+		return false;
 
 	sArea->serial++;
 	barrier();
@@ -551,6 +570,7 @@ publish(int32 active)
 	sArea->serial++;
 	if (sVerbose)
 		print_list(active);
+	return true;
 }
 
 
@@ -606,10 +626,22 @@ restore_desktop_color()
 
 /* Called after each list read: hides R5's Deskbar and desktop window
    while seamless is on, and shows them again when it goes off. */
+/* Seamless mode is on while r5host says so and its team is alive. */
+static bool
+seamless_on()
+{
+	if (sArea->enabled == 0)
+		return false;
+	team_info info;
+	return sArea->host_team == 0
+		|| get_team_info(sArea->host_team, &info) == B_OK;
+}
+
+
 static void
 follow_enabled()
 {
-	bool enabled = sArea->enabled != 0;
+	bool enabled = seamless_on();
 	static uint32 sColor;
 	if (enabled) {
 		int32 kinds[] = { R5HOST_WINDOW_DESKBAR, R5HOST_WINDOW_DESKTOP };
@@ -899,28 +931,40 @@ main(int argc, char** argv)
 	sArea = open_area();
 	if (sArea == NULL)
 		return 1;
+	read_screen();
 	publish(read_list());
 	barrier();
 	sArea->magic = R5HOST_WINDOWS_MAGIC;
 
-	bigtime_t lastRead = 0;
+	/* On: every 30 ms while things move, 100 ms once they have been
+	   still for a second. Off: the list once a second (Deskbar and
+	   desktop state), requests four times a second (the mode switch). */
+	bigtime_t lastRead = 0, lastScreen = system_time(), lastChange = 0;
 	while (true) {
 		bool enabled = sArea->enabled != 0;
 		bigtime_t now = system_time();
-		/* Off: look at the list once a second (Deskbar and desktop
-		   state), at requests often enough for the mode switch. */
+		/* r5host gone with seamless on: follow_enabled() puts R5 back. */
+		if (enabled && sEnabled && now - lastScreen >= 1000000
+			&& !seamless_on())
+			enabled = false;
+		if (now - lastScreen >= 1000000) {
+			read_screen();
+			lastScreen = now;
+		}
 		if (enabled || sEnabled || now - lastRead >= 1000000) {
-			int32 active = read_list();
-			publish(active);
+			if (publish(read_list()))
+				lastChange = now;
 			follow_enabled();
 			lastRead = now;
 		}
 		if (do_requests()) {
+			read_screen();
 			publish(read_list());
-			lastRead = system_time();
+			lastRead = lastChange = lastScreen = system_time();
 		}
 		sArea->heartbeat++;
-		snooze(enabled ? 30000 : 250000);
+		snooze(!enabled ? 250000
+			: system_time() - lastChange < 1000000 ? 30000 : 100000);
 	}
 	return 0;
 }

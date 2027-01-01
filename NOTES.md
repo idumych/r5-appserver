@@ -448,3 +448,43 @@ From R5's Terminal, stty, sh and telnet binaries:
   exempt in the POSIX calls.
 - R5's Tracker shows "Sorry, could not create a new folder." in /boot/system/settings; browsing works.
 - system, popen and exec[lv]p? run through the shim's execve: "/bin/sh" is R5's bash 2.03.
+
+## Seamless mode: the R5 window list (tools/r5windows.cpp; tested on r5x64-2)
+- r5windows is an R5 program (gcc 2.95, R5's libbe, classes declared by hand). It creates the area
+  "r5host windows" (accelerant/r5host_shared.h) and fills it. run-r5.sh copies it into
+  R5_ROOT/beos/system/servers and starts it: r5run can't run an R5 program from outside R5_ROOT,
+  because R5 libbe then can't find its own image. It marks itself B_BACKGROUND_APP (attribute on
+  its own file) so R5's Deskbar doesn't list it.
+- R5 libbe's private calls, checked with objdump:
+  - `int32* get_token_list(team_id, int32* count)` is app_server command 0xf20 and returns a
+    malloc'd token array; team -1 gives every window, front to back.
+  - `window_info* get_window_info(int32 token)` is 0xf1e and returns a malloc'd struct (team,
+    server_token, thread, client_token, client_port, workspaces, layer, feel, flags,
+    left/top/right/bottom, show_hide_level, is_mini, name).
+  - `do_window_action(int32 token, int32 action, BRect, bool zoom)` is 0xf1f: 0 minimizes, 1
+    brings to front (and restores). R5's BRect has a copy constructor, so gcc 2.95 passes it by
+    reference.
+  - The private `BMessenger(team, port, token, bool)` stores port at +0, token at +4, team at +8.
+    With client_port/client_token it reaches the window's BWindow, for scripting ("Look", "Frame",
+    "Hidden") and B_QUIT_REQUESTED.
+- window_info's frame is the window's whole footprint, tab height included, not BWindow::Frame().
+  Measured with tests/r5looks.cpp and r5shot:
+  - Titled and document windows: 5 px border, 19 px tab, tab width = be_bold_font title width
+    + 36, + 18 each for the close and zoom boxes.
+  - Floating windows: 3 px border, 15 px tab, be_plain_font + 23, + 14 per box.
+  - Modal windows have a 5 px border with no tab; bordered windows 1 px; no-border windows 0.
+  - The tab starts at the footprint's left edge and is clipped to the window's width.
+- window_info has no "active" flag. r5windows takes the frontmost normal-feel window that is
+  shown on the current workspace.
+- Minimized windows have is_mini and show_hide_level > 0.
+- Tracker's desktop window is feel 1024, titled "Desktop". Deskbar's window is titled "Deskbar".
+  Both can be hidden by scripting "Hidden"; with the desktop window hidden, the app_server shows
+  the desktop colour.
+- BScreen::SetMode(i, ...) on the current workspace changes what GetMode returns for the others,
+  so r5windows reads every workspace's mode before it sets any. R5 doesn't move windows back on
+  screen when the screen shrinks; RESTORE_MODE does that by scripting "Frame".
+- Cost: each poll is one get_token_list plus one get_window_info per window. With 7 windows:
+  - every 30 ms, about 3% CPU for r5windows plus 3% for its app_server thread (Renku top);
+  - after a second with no change, it polls every 100 ms;
+  - while seamless is off, it reads the list once a second and checks requests every 250 ms.
+- tests/r5windump (a Renku program) prints the area and puts requests in the ring.
