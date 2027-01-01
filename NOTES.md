@@ -550,18 +550,31 @@ From R5's Terminal, stty, sh and telnet binaries:
 
 ## Seamless mode: the Renku side (host/seamless.cpp, host/r5host.cpp; tested on r5x64-1 and r5as2)
 
-- Switch: the "BeOS R5" window's View > Seamless windows, Command+Shift+S in any R5 window or the
-  "BeOS R5" window, or BMessage 'r5sl' (optional bool "on") to application/x-vnd.idumych-r5host.
-  Kept as "seamless 0|1" in ~/config/settings/r5host_settings; R5HOST_SEAMLESS=0|1 overrides it. Started
+- Switch: Command+Shift+S in any R5 window or the "BeOS R5" window, or BMessage 'r5sl' (optional bool
+  "on", optional string "frame") to application/x-vnd.idumych-r5host. The "BeOS R5" window has no menu
+  bar: it stays exactly R5's screen size. Kept as "seamless 0|1" and "seamless_frame auto|renku|r5" in
+  ~/config/settings/r5host_settings; R5HOST_SEAMLESS and R5HOST_SEAMLESS_FRAME override them. Started
   in seamless mode, r5host keeps the "BeOS R5" window hidden until r5windows' area is there (shown
   after 20 s without it).
 - r5host sets seamless_width/height to Renku's screen size and sizes the frame buffer for it; on the
   switch it sets enabled, desktop_color (Renku's) and host_team, and asks SET_MODE (again every 5 s
   while R5 has another size). Back to the window: RESTORE_MODE, enabled 0, and the window follows the
   restored mode.
-- One borderless BWindow per R5 window of kind normal, not hidden, on R5's current workspace; its
-  frame is the footprint (content frame grown by the borders, with the tab). Menus, alerts and other
-  windows with a feel other than normal or no tab get B_FLOATING_APP_WINDOW_FEEL and B_AVOID_FOCUS
+- One BWindow per R5 window of kind normal, not hidden, on R5's current workspace. Who draws the frame:
+  - renku: the BWindow has R5's look (titled, document, modal, floating, bordered, no border) and R5's
+    flags (not resizable, not zoomable, ...), and covers R5's content frame; Renku's decorator draws
+    the tab and border. Moving, resizing (border, document knob), zooming, closing and minimizing
+    there go to R5 (MOVE_RESIZE, CLOSE, MINIMIZE); R5's own tab and border aren't shown. R5's menus
+    (feel 1025) and windows of unknown look keep the r5 style.
+  - r5: a borderless BWindow covering the footprint (content frame grown by the borders, with the
+    tab). Without a compositor the strip beside the tab shows R5's desktop in Renku's desktop colour.
+    With one (is_composited_desktop()), the window gets B_TRANSPARENT_WINDOW and draws only R5's border
+    and tab; the rest stays clear (see-through, clicks go behind, as Renku's Window.dox says).
+  - auto (default): r5 with a compositor, else renku; asked on each switch into seamless mode.
+  A frame change at run time recreates the windows (no mode switch). UNTESTED: the composited r5 path.
+  Writing "composited desktop" true into ~/config/settings/system/app_server/appearance and rebooting
+  r5x64-1 still gave "app_server: desktop is not composited" (QEMU), so no VM here has a compositor.
+  Menus, alerts and other windows with a feel other than normal or no tab get B_FLOATING_APP_WINDOW_FEEL and B_AVOID_FOCUS
   (no Deskbar entry). All are on all Renku workspaces; R5's workspace is never switched (the simple
   choice: R5 windows on its other workspaces aren't in the frame buffer, so they aren't shown).
 - Pixels: FrameMirror compares R5's frame buffer with its copy row by row (0.3 ms at 1280x800, accel
@@ -569,15 +582,16 @@ From R5's Terminal, stty, sh and telnet binaries:
 - Input: mouse and keys go to the input port as before, with x, y = screen point / R5 screen size (R5's
   screen is at Renku's 0,0). A mouse down sets B_POINTER_EVENTS, so a drag on R5's tab keeps reaching R5
   while the pointer leaves the Renku window, and R5 moves its window; the Renku window follows the list.
-- Both ways: a first click activates the Renku window (Renku doesn't for B_WILL_ACCEPT_FIRST_CLICK) and
-  R5 gets the click; Deskbar activation sends ACTIVATE; Deskbar Ctrl+click (minimize) and restore send
+- Both ways (both frames): a first click activates the Renku window (Renku doesn't for
+  B_WILL_ACCEPT_FIRST_CLICK) and R5 gets the click; Deskbar activation sends ACTIVATE; Deskbar Ctrl+click (minimize) and restore send
   MINIMIZE/RESTORE; R5 minimizing (double click on the tab) minimizes the Renku window; closing the Renku
   window (B_QUIT_REQUESTED) sends CLOSE; a Renku-side move (scripting) sends MOVE_RESIZE. R5's stacking is
   applied with SendBehind when its order changes, and R5's active window is activated in Renku if the
   user is in R5 (one of ours is active) or the window is new. Windows are created back to front and the
   activation Renku gives a window it shows is not sent to R5, so a mode switch keeps R5's order.
-- Limits: Renku's desktop isn't composited in QEMU (is_composited_desktop() is false), so a window can't
-  be shaped: the strip right of R5's tab shows what R5 has there (the R5 window below, or R5's desktop
-  in Renku's desktop colour). All R5 windows are one Deskbar entry "r5host" (one team); Renku has no
-  per-window icons, so the R5 icons in the list aren't used. R5's Deskbar is always hidden in seamless
-  mode. Dragging files out of R5 to Renku works only in the window mode.
+- Limits: the strip beside the tab in r5 frames without a compositor (see above). All R5 windows
+  are one Deskbar entry "r5host" (one team); Renku has no per-window icons, so the R5 icons in the list aren't used. R5's Deskbar is always hidden in seamless
+  mode. Dragging files out of R5 to Renku works only in the window mode. Files dropped on a seamless
+  window go to R5 at that point (tested: a PNG dropped on R5's file panel; R5's StyledEdit text view
+  ignores file drops, as on BeOS). Deskbar shows the team as "r5host": the name is the executable's,
+  and R5's shutdown (shim, r5run) finds r5host by that name, so renaming it isn't a cheap change.
