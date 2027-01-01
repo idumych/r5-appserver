@@ -54,6 +54,7 @@ KOBJ_CALL(find_port)
 KOBJ_CALL(write_port)
 {
 	kobj_drag_check(SARG(0), SARG(1), PTR(2), ARG(3));
+	kobj_windows_check(SARG(0), SARG(1), PTR(2), ARG(3));
 	r5_return(call, write_port(SARG(0), SARG(1), PTR(2), ARG(3)));
 }
 
@@ -61,6 +62,7 @@ KOBJ_CALL(write_port)
 KOBJ_CALL(write_port_etc)
 {
 	kobj_drag_check(SARG(0), SARG(1), PTR(2), ARG(3));
+	kobj_windows_check(SARG(0), SARG(1), PTR(2), ARG(3));
 	r5_return(call, write_port_etc(SARG(0), SARG(1), PTR(2), ARG(3),
 		ARG(4) & R5_TIMEOUT_FLAGS, ARG64(5)));
 }
