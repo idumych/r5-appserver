@@ -448,3 +448,24 @@ From R5's Terminal, stty, sh and telnet binaries:
   exempt in the POSIX calls.
 - R5's Tracker shows "Sorry, could not create a new folder." in /boot/system/settings; browsing works.
 - system, popen and exec[lv]p? run through the shim's execve: "/bin/sh" is R5's bash 2.03.
+
+## Seamless mode: accelerant side (accelerant/r5host.c; tested on r5x64-4)
+- r5host sets seamless_width/height (r5host_shared) to Renku's screen size before R5 starts, with a
+  frame buffer that holds it; the accelerant adds that size in all 4 colour spaces to its modes. The
+  mode list uses the size the last mode_count saw. The switch is R5's own BScreen::SetMode from an R5
+  program (r5side's helper; tests/r5mode.cpp does it by hand).
+- R5 libbe: SetMode(mode, def) = SetMode(0xffffffff, mode, def), app_server command 0xeeb. After a
+  switch of the current workspace, GetMode(i) gave the new size for all 9 workspaces. A switch takes
+  about 1 ms; r5host follows.
+- Tested 1024x768 <-> 1280x800 and 1920x1080 (8.3 MB frame buffer at 0x6c000000 in every r5run team):
+  Tracker's desktop and Deskbar follow (Deskbar moves to the new top right), StyledEdit draws.
+  R5 does not move windows back on screen when the screen shrinks (tests/r5win.cpp: a window at
+  1000,600 stays there after 1280x800 -> 1024x768): whoever restores the windowed mode must move them.
+- Cursor: the hardware cursor path (see "BDirectWindow and full screen") already keeps it out of the
+  frame buffer; checked under the pointer with r5shot.
+- Dirty tracking: the app_server asks for hooks 0x400-0x403 (blit, fill, invert, span) but draws text,
+  bitmaps and everything else straight into the frame buffer, so the accelerant can't list what
+  changed; r5host keeps comparing rows. Cost of a full compare on r5x64-4 (tests/scanbench.c, ms per
+  frame, r5host's 32-bit words / 64-bit words): 1280x800 0.32 / 0.23, 1920x1080 0.71 / 0.54,
+  2560x1440 1.41 / 1.13; a full copy costs 0.22 / 0.45 / 0.96. So 30 Hz at 1920x1080 is about 2% of
+  one CPU, the 8 Hz idle poll 0.5%.
