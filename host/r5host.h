@@ -79,6 +79,16 @@ bool is_toggle_key(BMessage* message);
 	Request() and IsR5Active() from theirs. */
 class Seamless {
 public:
+	// Who draws the frames (tab and border) of R5's windows.
+	enum {
+		kFrameAuto = 0,		// R5 with a compositor, else Renku
+		kFrameRenku,		// Renku's decorator, around R5's content
+		kFrameR5			// R5's own (a strip beside the tab without a
+							// compositor)
+	};
+	static int32		FrameModeFor(const char* name);
+	static const char*	FrameModeName(int32 mode);
+
 						Seamless(FrameMirror* mirror);
 						~Seamless();
 
@@ -89,6 +99,10 @@ public:
 	bool				IsRunning() const { return fArea != NULL; }
 	// Returns true when something changed (for the idle throttle).
 	bool				Tick(bool refreshFrame);
+
+	void				SetFrameMode(int32 mode);
+	int32				FrameMode() const { return fFrameMode; }
+	uint32				Outstanding();
 
 	status_t			Request(uint32 what, int32 token, int32 left = 0,
 							int32 top = 0, int32 right = 0, int32 bottom = 0);
@@ -112,6 +126,10 @@ private:
 	void				UpdateCursor();
 	int32				FindWindow(int32 token) const;
 	BRect				Footprint(const r5host_window& window) const;
+	bool				UsesRenkuFrame(const r5host_window& window) const;
+	BRect				WindowFrame(const r5host_window& window) const;
+	void				QuitWindows();
+	void				ChooseFrames();
 	bool				Wanted(const r5host_window& window) const;
 
 	FrameMirror*		fMirror;
@@ -121,6 +139,9 @@ private:
 	r5host_windows*		fArea;			// set while seamless runs
 	BLocker				fLock;			// requests, fActive
 	uint32				fNextId;
+	int32				fFrameMode;		// the setting
+	bool				fRenkuFrames;	// chosen at Start()
+	bool				fTransparent;	// R5 frames on a composited desktop
 
 	uint32				fSerial;
 	bool				fListValid;

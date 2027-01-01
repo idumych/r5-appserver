@@ -13,9 +13,6 @@
 #include <Cursor.h>
 #include <Entry.h>
 #include <FindDirectory.h>
-#include <Menu.h>
-#include <MenuBar.h>
-#include <MenuItem.h>
 #include <Path.h>
 #include <String.h>
 #include <MessageRunner.h>
@@ -420,48 +417,60 @@ settings_path(char* path, size_t size)
 }
 
 
-static bool
-load_seamless_setting()
+/*!	Reads "seamless 0|1" and "seamless_frame auto|renku|r5";
+	R5HOST_SEAMLESS and R5HOST_SEAMLESS_FRAME override them. */
+static void
+load_seamless_settings(bool* seamless, int32* frame)
 {
-	const char* env = getenv("R5HOST_SEAMLESS");
-	if (env != NULL)
-		return atoi(env) != 0;
+	*seamless = false;
+	*frame = Seamless::kFrameAuto;
 	char path[B_PATH_NAME_LENGTH];
 	settings_path(path, sizeof(path));
 	FILE* file = fopen(path, "r");
-	if (file == NULL)
-		return false;
-	int value = 0;
-	char line[128];
-	while (fgets(line, sizeof(line), file) != NULL)
-		sscanf(line, "seamless %d", &value);
-	fclose(file);
-	return value != 0;
+	if (file != NULL) {
+		char line[128], name[32];
+		int value;
+		while (fgets(line, sizeof(line), file) != NULL) {
+			if (sscanf(line, "seamless_frame %31s", name) == 1)
+				*frame = Seamless::FrameModeFor(name);
+			else if (sscanf(line, "seamless %d", &value) == 1)
+				*seamless = value != 0;
+		}
+		fclose(file);
+	}
+	const char* env = getenv("R5HOST_SEAMLESS");
+	if (env != NULL)
+		*seamless = atoi(env) != 0;
+	env = getenv("R5HOST_SEAMLESS_FRAME");
+	if (env != NULL)
+		*frame = Seamless::FrameModeFor(env);
 }
 
 
 static void
-save_seamless_setting(bool seamless)
+save_seamless_settings(bool seamless, int32 frame)
 {
 	char path[B_PATH_NAME_LENGTH];
 	settings_path(path, sizeof(path));
 	FILE* file = fopen(path, "w");
 	if (file == NULL)
 		return;
-	fprintf(file, "seamless %d\n", seamless ? 1 : 0);
+	fprintf(file, "seamless %d\nseamless_frame %s\n", seamless ? 1 : 0,
+		Seamless::FrameModeName(frame));
 	fclose(file);
 }
 
 
 class HostWindow : public BWindow {
 public:
-	HostWindow(r5host_shared* shared, bool seamless)
+	HostWindow(r5host_shared* shared, bool seamless, int32 frame)
 		: BWindow(BRect(0, 0, shared->width - 1, shared->height - 1), "BeOS R5",
 			B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
 				| B_QUIT_ON_WINDOW_CLOSE),
 		fMirror(shared),
 		fSeamless(&fMirror),
 		fWantSeamless(seamless),
+		fFrameMode(frame),
 		fWaited(0),
 		fIdle(0),
 		fTick(0),
@@ -472,19 +481,9 @@ public:
 		fDownX(0),
 		fDownY(0)
 	{
-		BMenuBar* bar = new BMenuBar(Bounds(), "menu");
-		BMenu* menu = new BMenu("View");
-		fSeamlessItem = new BMenuItem("Seamless windows",
-			new BMessage(kToggleSeamless), 'S', B_SHIFT_KEY);
-		menu->AddItem(fSeamlessItem);
-		fSeamlessItem->SetMarked(seamless);
-		bar->AddItem(menu);
-		AddChild(bar);
-		fMenuHeight = bar->Frame().Height() + 1;
-		ResizeBy(0, fMenuHeight);
-		BRect bounds = Bounds();
-		bounds.top = fMenuHeight;
-		fView = new ScreenView(bounds, &fMirror);
+		fSeamless.SetFrameMode(frame);
+		// Exactly R5's screen: no menu bar (Command+Shift+S switches modes).
+		fView = new ScreenView(Bounds(), &fMirror);
 		AddChild(fView);
 
 		// R5's app_server draws its own cursor: hide Renku's over the view.
@@ -511,13 +510,6 @@ public:
 
 	virtual void DispatchMessage(BMessage* message, BHandler* handler)
 	{
-		// The menu bar gets its own clicks.
-		if (handler != fView && (message->what == B_MOUSE_DOWN
-				|| message->what == B_MOUSE_UP
-				|| message->what == B_MOUSE_MOVED)) {
-			BWindow::DispatchMessage(message, handler);
-			return;
-		}
 		if (is_toggle_key(message)) {
 			if (message->what == B_KEY_DOWN)
 				PostMessage(kToggleSeamless);
@@ -585,14 +577,21 @@ public:
 			return;
 		}
 		if (message->what == kToggleSeamless) {
-			// "on" (bool) sets the mode, without it the mode switches.
+			// "on" (bool) sets the mode, without it the mode switches;
+			// "frame" (auto, renku, r5) sets who draws the frames.
+			const char* frame = NULL;
+			if (message->FindString("frame", &frame) == B_OK) {
+				fFrameMode = Seamless::FrameModeFor(frame);
+				fSeamless.SetFrameMode(fFrameMode);
+				save_seamless_settings(fWantSeamless, fFrameMode);
+			}
 			bool on;
 			if (message->FindBool("on", &on) != B_OK)
-				on = !fWantSeamless;
+				on = frame != NULL ? fWantSeamless : !fWantSeamless;
 			if (on == fWantSeamless)
 				return;
 			fWantSeamless = on;
-			save_seamless_setting(fWantSeamless);
+			save_seamless_settings(fWantSeamless, fFrameMode);
 			if (fWantSeamless)
 				StartSeamless();
 			else
@@ -632,15 +631,14 @@ public:
 	{
 		const r5host_shared* shared = fView->Shared();
 		if (Bounds().Width() + 1 == shared->width
-			&& Bounds().Height() + 1 == shared->height + fMenuHeight)
+			&& Bounds().Height() + 1 == shared->height)
 			return;
-		ResizeTo(shared->width - 1, shared->height - 1 + fMenuHeight);
+		ResizeTo(shared->width - 1, shared->height - 1);
 		Place();
 	}
 
 	void StartSeamless()
 	{
-		fSeamlessItem->SetMarked(true);
 		if (fSeamless.IsRunning() || !fSeamless.Available()
 			|| !fSeamless.Start())
 			return;
@@ -651,7 +649,6 @@ public:
 
 	void StopSeamless()
 	{
-		fSeamlessItem->SetMarked(false);
 		if (fSeamless.IsRunning())
 			fSeamless.Stop();
 		fMirror.Refresh(true);
@@ -800,9 +797,8 @@ private:
 	FrameMirror	fMirror;
 	Seamless	fSeamless;
 	bool		fWantSeamless;
+	int32		fFrameMode;
 	int32		fWaited;
-	float		fMenuHeight;
-	BMenuItem*	fSeamlessItem;
 	BString		fLastFromR5;
 	ScreenView*	fView;
 	int32		fIdle;
@@ -832,13 +828,13 @@ default_mode(uint32* width, uint32* height)
 		*height = h;
 		return;
 	}
-	// Room for the window's tab, borders and menu bar.
+	// Room for the window's tab and borders.
 	BRect screen = BScreen().Frame();
 	for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); i++) {
 		*width = kModes[i][0];
 		*height = kModes[i][1];
 		if (*width + 10 <= screen.Width() + 1
-			&& *height + 52 <= screen.Height() + 1)
+			&& *height + 32 <= screen.Height() + 1)
 			return;
 	}
 }
@@ -1087,8 +1083,10 @@ main()
 
 	// In seamless mode the window stays hidden (its thread runs) until the
 	// R5 window list is there.
-	bool seamless = load_seamless_setting();
-	HostWindow* window = new HostWindow(shared, seamless);
+	bool seamless;
+	int32 frame;
+	load_seamless_settings(&seamless, &frame);
+	HostWindow* window = new HostWindow(shared, seamless, frame);
 	if (seamless)
 		window->Hide();
 	window->Show();
