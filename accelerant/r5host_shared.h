@@ -254,13 +254,20 @@ typedef struct r5host_windows {
 	uint32	request_head;	/* written by r5host */
 	uint32	request_tail;	/* written by r5windows */
 	r5host_window_request requests[R5HOST_REQUESTS_MAX];
+	/* Set by r5host, used while enabled: R5's desktop colour (0x00RRGGBB;
+	   0 leaves it alone). r5windows sets it in R5 and hides Tracker's
+	   desktop icons, and puts both back when enabled goes to 0. */
+	uint32	desktop_color;
+	uint32	_reserved[7];
 } r5host_windows;
 
 R5HOST_CHECK(windows_list, offsetof(r5host_windows, windows) == 48);
 R5HOST_CHECK(windows_head, offsetof(r5host_windows, request_head)
 	== 48 + R5HOST_WINDOWS_MAX * sizeof(r5host_window));
-R5HOST_CHECK(windows_size, sizeof(r5host_windows)
+R5HOST_CHECK(windows_desktop_color, offsetof(r5host_windows, desktop_color)
 	== 56 + R5HOST_WINDOWS_MAX * sizeof(r5host_window)
 		+ R5HOST_REQUESTS_MAX * sizeof(r5host_window_request));
+R5HOST_CHECK(windows_size, sizeof(r5host_windows)
+	== offsetof(r5host_windows, desktop_color) + 32);
 
 #endif	/* R5HOST_SHARED_H */
