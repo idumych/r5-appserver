@@ -973,6 +973,29 @@ mark_background(const char* path)
 }
 
 
+/* r5windows never runs its BApplication's looper, so nothing answers
+   the B_QUIT_REQUESTED R5's registrar sends at Shut Down, which then
+   waits on "Asking r5windows to quit" until the user kills it. Read the
+   app port here instead, and leave when a quit request comes. */
+static port_id sAppPort = -1;
+
+static void
+check_quit()
+{
+	if (sAppPort < 0 || port_count(sAppPort) <= 0)
+		return;
+	char buffer[256];
+	int32 code;
+	ssize_t size = read_port_etc(sAppPort, &code, buffer, sizeof(buffer),
+		B_RELATIVE_TIMEOUT, 0);
+	uint32 quit = B_QUIT_REQUESTED;
+	for (ssize_t i = 0; i + 4 <= size && i < 64; i++) {
+		if (memcmp(buffer + i, &quit, 4) == 0)
+			exit(0);
+	}
+}
+
+
 static r5host_windows*
 open_area()
 {
@@ -1007,6 +1030,11 @@ main(int argc, char** argv)
 	sArea = open_area();
 	if (sArea == NULL)
 		return 1;
+	app_info info;
+	thread_info self;
+	get_thread_info(find_thread(NULL), &self);
+	if (be_roster->GetRunningAppInfo(self.team, &info) == B_OK)
+		sAppPort = info.port;
 	read_screen();
 	publish(read_list());
 	barrier();
@@ -1067,6 +1095,7 @@ main(int argc, char** argv)
 			lastRead = lastChange = lastScreen = system_time();
 			fastUntil = lastRead + 150000;
 		}
+		check_quit();
 		sArea->heartbeat++;
 		if (events) {
 			bigtime_t wait = system_time() < fastUntil ? 30000
