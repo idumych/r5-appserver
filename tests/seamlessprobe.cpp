@@ -8,10 +8,15 @@
  *
  * usage: seamlessprobe list              print everything
  *        seamlessprobe size              R5's screen == Renku's screen
- *        seamlessprobe windows           one r5host window per visible R5
+ *        seamlessprobe windows [FRAME]   one r5host window per visible R5
  *                                        window, at its footprint
- *        seamlessprobe pixels [PERCENT]  each such window on screen shows
- *                                        the frame buffer (default 97%)
+ *        seamlessprobe pixels [PERCENT [FRAME]]  each such window on screen
+ *                                        shows the frame buffer (default 97%)
+ *          FRAME: r5 (default; R5 draws tab and border, the r5host window
+ *          covers the footprint) or renku (a Renku window with R5's look
+ *          around R5's content frame, for titled, document, modal,
+ *          floating, bordered and borderless R5 windows of feel < 1024;
+ *          others as r5)
  *        seamlessprobe drag X1 Y1 X2 Y2  drags with the left button in R5
  *                                        (R5 screen pixels), through
  *                                        r5host's input port, as a user
@@ -168,6 +173,23 @@ print_rect(const char* what, BRect r)
 }
 
 
+static bool sRenkuFrames;
+
+/*!	Where r5host's window for w is: R5's content frame when a Renku frame
+	goes around it, the footprint otherwise (host/seamless.cpp). */
+static BRect
+expected(const r5host_window& w)
+{
+	// R5's looks: titled 1, modal 3, floating 7, document 11,
+	// no border 19, bordered 20
+	bool renkuLook = w.look == 1 || w.look == 3 || w.look == 7
+		|| w.look == 11 || w.look == 19 || w.look == 20;
+	if (sRenkuFrames && renkuLook && w.feel < 1024)
+		return BRect(w.frame_left, w.frame_top, w.frame_right, w.frame_bottom);
+	return footprint(w);
+}
+
+
 static int
 list()
 {
@@ -182,7 +204,7 @@ list()
 		printf("  R5 %d kind %u%s%s ", w.token, w.kind,
 			w.minimized ? " minimized" : "", w.hidden ? " hidden" : "");
 		print_rect("footprint", footprint(w));
-		printf(" \"%s\"\n", w.title);
+		printf(" look %u feel %u \"%s\"\n", w.look, w.feel, w.title);
 	}
 	HostWindow windows[128];
 	int32 count = host_windows(windows, 128);
@@ -230,7 +252,7 @@ check_windows()
 		if (!shown(w))
 			continue;
 		r5shown++;
-		BRect want = footprint(w);
+		BRect want = expected(w);
 		bool found = false;
 		for (int32 j = 0; j < count && !found; j++)
 			found = !windows[j].hidden && windows[j].frame == want;
@@ -312,7 +334,7 @@ check_pixels(float minimum)
 		const r5host_window& w = sList.windows[i];
 		if (!shown(w))
 			continue;
-		float percent = match(screen, footprint(w));
+		float percent = match(screen, expected(w));
 		printf("  \"%s\": %.1f%% of the pixels match\n", w.title, percent);
 		bad += percent < minimum;
 		n++;
@@ -415,10 +437,14 @@ main(int argc, char** argv)
 		return list();
 	if (strcmp(argv[1], "size") == 0)
 		return check_size();
-	if (strcmp(argv[1], "windows") == 0)
+	if (strcmp(argv[1], "windows") == 0) {
+		sRenkuFrames = argc > 2 && strcmp(argv[2], "renku") == 0;
 		return check_windows();
-	if (strcmp(argv[1], "pixels") == 0)
+	}
+	if (strcmp(argv[1], "pixels") == 0) {
+		sRenkuFrames = argc > 3 && strcmp(argv[3], "renku") == 0;
 		return check_pixels(argc > 2 ? atof(argv[2]) : 97);
+	}
 	if (strcmp(argv[1], "drag") == 0 && argc > 5)
 		return drag(atof(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]));
 	if (strcmp(argv[1], "single") == 0 && argc > 3)

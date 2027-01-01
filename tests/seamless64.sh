@@ -4,13 +4,17 @@
 # R5_ROOT installed, build.sh and x64/build.sh done and build/seamlessprobe
 # built (g++ -o build/seamlessprobe tests/seamlessprobe.cpp -lbe).
 # Part 1 starts the world in a window, opens StyledEdit and Terminal and
-# switches to seamless mode at run time ('r5sl' to r5host); part 2 starts
-# the world in seamless mode (R5HOST_SEAMLESS=1). Checks:
+# switches to seamless mode with R5 frames at run time ('r5sl' to r5host);
+# part 2 switches on again and changes to Renku frames at run time; part 3
+# starts the world in seamless mode with the automatic frame choice, which
+# picks Renku frames without a compositor. Checks:
 #   R5's screen size equals Renku's; one r5host window per visible R5
-#   window, at its frame including the tab; each shows the frame buffer's
-#   pixels; switching back gives one window, R5's previous mode and every
-#   R5 window on R5's screen (Terminal is first dragged where the windowed
-#   mode doesn't reach); no crash reports.
+#   window, at its frame including the tab (R5 frames) or around R5's
+#   content frame (Renku frames); each shows the frame buffer's pixels
+#   there; an R5 drag of Terminal's tab (R5 frames) or a move of its Renku
+#   window (Renku frames) moves both; switching back gives one window,
+#   R5's previous mode and every R5 window on R5's screen (Terminal was
+#   moved where the windowed mode doesn't reach); no crash reports.
 # Stops a running R5 world first, and the world at the end. r5host's
 # settings file is put back as it was. One PASS/FAIL line per check;
 # exits 1 on any failure.
@@ -50,6 +54,9 @@ seamless() {
 	hey "$HOST" r5sl with on=$on > /dev/null 2>&1
 }
 
+# frame r5|renku: r5host's frame style, changed at run time.
+frame() { hey "$HOST" r5sl with frame=$1 > /dev/null 2>&1; }
+
 start_world() {
 	sh "$ROOT/stop-r5.sh"; sleep 1
 	sh "$ROOT/run-r5.sh" > "$LOG/seamless-run.log" 2>&1
@@ -76,6 +83,20 @@ move_dragged() {
 	"$PROBE" drag $(($3 + 30)) $(($4 + 8)) $(($1 - 60)) $(($2 - 30))
 }
 
+# Moves Terminal's Renku window (Renku frames) so that its content starts
+# near the bottom right corner, as a user dragging Renku's tab would.
+move_renku_window() {
+	set -- $(r5_size)
+	hey "$HOST" set Frame of Window '"Terminal 1"' to \
+		"BRect($(($1 - 100)),$(($2 - 40)),$(($1 + 488)),$(($2 + 358)))" > /dev/null 2>&1
+}
+
+# r5host's log says it uses Renku frames since the last switch.
+renku_frames_logged() {
+	tail -n 20 "$LOG/r5host.log" | grep "r5host: seamless mode on\|r5host: .* frames" \
+		| tail -1 | grep -q "Renku frames"
+}
+
 # "left top" of Terminal's footprint in R5.
 dragged_at() {
 	"$PROBE" list | sed -n 's/^  R5 .*footprint \(-*[0-9]*\),\(-*[0-9]*\)-.* "Terminal 1"$/\1 \2/p' | head -1
@@ -88,11 +109,11 @@ dragged_moved() {
 	[ -n "$4" ] && [ "$3" -gt $(($1 / 2)) ] && [ "$4" -gt $(($2 / 2)) ]
 }
 
-seamless_checks() {	# seamless_checks PART
+seamless_checks() {	# seamless_checks PART r5|renku
 	check "$1: R5 screen size equals Renku's" wait_until 25 "$PROBE" size
-	check "$1: one r5host window per R5 window, same frame" wait_until 10 "$PROBE" windows
+	check "$1: one r5host window per R5 window, $2 frames" wait_until 10 "$PROBE" windows $2
 	sleep 1
-	check "$1: r5host windows show the frame buffer" wait_until 5 "$PROBE" pixels
+	check "$1: r5host windows show the frame buffer" wait_until 5 "$PROBE" pixels 97 $2
 }
 
 [ -x "$PROBE" ] || { echo "seamless: build $PROBE first"; exit 1; }
@@ -100,30 +121,46 @@ saved_settings=
 [ -f "$SETTINGS" ] && saved_settings=$(cat "$SETTINGS")
 rm -f "$LOG"/crash-*.log
 
-# Part 1: windowed start, switch at run time, switch back.
+# Part 1: windowed start, seamless with R5 frames at run time, back.
 echo "seamless 0" > "$SETTINGS"
 unset R5HOST_SEAMLESS
+export R5HOST_SEAMLESS_FRAME=r5
 start_world
 check "part 1: world started in a window" world_up
 windowed=$(r5_size)
 echo "  windowed mode: $windowed"
 open_apps
 seamless on
-seamless_checks "part 1"
+seamless_checks "part 1" r5
 move_dragged
 sleep 2
-check "part 1: Terminal dragged in R5, its r5host window follows" wait_until 5 "$PROBE" windows
+check "part 1: Terminal dragged in R5, its r5host window follows" wait_until 5 "$PROBE" windows r5
 check "part 1: Terminal is where it was dragged" dragged_moved
 seamless off
 check "part 1: back to one window, R5 mode $windowed, windows on screen" \
 	wait_until 25 "$PROBE" single $windowed
 
-# Part 2: start in seamless mode.
-export R5HOST_SEAMLESS=1
+# Part 2: seamless again, then Renku frames at run time, back.
+seamless on
+check "part 2: seamless again, R5 frames" wait_until 25 "$PROBE" windows r5
+frame renku
+check "part 2: r5host logs Renku frames" wait_until 10 renku_frames_logged
+seamless_checks "part 2" renku
+move_renku_window
+sleep 2
+check "part 2: Terminal's Renku window moved, R5 follows" wait_until 5 "$PROBE" windows renku
+check "part 2: Terminal is where it was moved" dragged_moved
+seamless off
+check "part 2: back to one window, R5 mode $windowed, windows on screen" \
+	wait_until 25 "$PROBE" single $windowed
+
+# Part 3: start in seamless mode, frames chosen automatically.
+export R5HOST_SEAMLESS=1 R5HOST_SEAMLESS_FRAME=auto
 start_world
-check "part 2: world started in seamless mode" world_up
+check "part 3: world started in seamless mode" world_up
+check "part 3: auto picks Renku frames (no compositor)" wait_until 25 renku_frames_logged
 open_apps
-seamless_checks "part 2"
+seamless_checks "part 3" renku
 
 sh "$ROOT/stop-r5.sh"
 if [ -n "$saved_settings" ]; then
