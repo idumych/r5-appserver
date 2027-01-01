@@ -9,7 +9,7 @@
 #   R5's screen size equals Renku's; one r5host window per visible R5
 #   window, at its frame including the tab; each shows the frame buffer's
 #   pixels; switching back gives one window, R5's previous mode and every
-#   R5 window on R5's screen (StyledEdit is first moved where the windowed
+#   R5 window on R5's screen (Terminal is first dragged where the windowed
 #   mode doesn't reach); no crash reports.
 # Stops a running R5 world first, and the world at the end. r5host's
 # settings file is put back as it was. One PASS/FAIL line per check;
@@ -66,12 +66,26 @@ open_apps() {
 # The R5 screen size now: "W H".
 r5_size() { "$PROBE" list | awk '/^R5 screen/ { split($3, s, "x"); print s[1], s[2] }'; }
 
-# Moves R5's StyledEdit window (through its r5host window) to the bottom
-# right of Renku's screen, beyond a smaller windowed mode.
-move_styled_edit() {
+# Drags R5's Terminal window (the front one) by its tab, in R5 as a user would, towards
+# the bottom right of Renku's screen, beyond a smaller windowed mode.
+move_dragged() {
 	set -- $(r5_size)
-	hey "$HOST" set Frame of Window '"Untitled 1"' to \
-		"BRect($(($1 - 200)),$(($2 - 120)),$(($1 - 1)),$(($2 - 1)))" > /dev/null 2>&1
+	at=$(dragged_at)
+	[ -n "$at" ] || return 1
+	set -- $1 $2 $at
+	"$PROBE" drag $(($3 + 30)) $(($4 + 8)) $(($1 - 60)) $(($2 - 30))
+}
+
+# "left top" of Terminal's footprint in R5.
+dragged_at() {
+	"$PROBE" list | sed -n 's/^  R5 .*footprint \(-*[0-9]*\),\(-*[0-9]*\)-.* "Terminal 1"$/\1 \2/p' | head -1
+}
+
+# Terminal's footprint starts right of and below the middle of the screen.
+dragged_moved() {
+	set -- $(r5_size) $(dragged_at)
+	echo "  Terminal at $3,$4"
+	[ -n "$4" ] && [ "$3" -gt $(($1 / 2)) ] && [ "$4" -gt $(($2 / 2)) ]
 }
 
 seamless_checks() {	# seamless_checks PART
@@ -96,9 +110,10 @@ echo "  windowed mode: $windowed"
 open_apps
 seamless on
 seamless_checks "part 1"
-move_styled_edit
+move_dragged
 sleep 2
-check "part 1: StyledEdit moved (r5host window frame -> R5)" wait_until 5 "$PROBE" windows
+check "part 1: Terminal dragged in R5, its r5host window follows" wait_until 5 "$PROBE" windows
+check "part 1: Terminal is where it was dragged" dragged_moved
 seamless off
 check "part 1: back to one window, R5 mode $windowed, windows on screen" \
 	wait_until 25 "$PROBE" single $windowed

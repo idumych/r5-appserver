@@ -12,6 +12,9 @@
  *                                        window, at its footprint
  *        seamlessprobe pixels [PERCENT]  each such window on screen shows
  *                                        the frame buffer (default 97%)
+ *        seamlessprobe drag X1 Y1 X2 Y2  drags with the left button in R5
+ *                                        (R5 screen pixels), through
+ *                                        r5host's input port, as a user
  *        seamlessprobe single W H        windowed: R5 is W x H, only the
  *                                        "BeOS R5" window is shown, every R5
  *                                        window is at least partly on R5's
@@ -21,6 +24,7 @@
 
 #include <Application.h>
 #include <Bitmap.h>
+#include <InterfaceDefs.h>
 #include <Messenger.h>
 #include <Screen.h>
 #include <String.h>
@@ -267,6 +271,29 @@ match(BBitmap* screen, BRect rect)
 }
 
 
+//!	For a failed check: what the screen showed.
+static void
+save_ppm(BBitmap* bitmap, const char* path)
+{
+	FILE* file = fopen(path, "wb");
+	if (file == NULL)
+		return;
+	int32 width = bitmap->Bounds().IntegerWidth() + 1;
+	int32 height = bitmap->Bounds().IntegerHeight() + 1;
+	fprintf(file, "P6\n%d %d\n255\n", (int)width, (int)height);
+	for (int32 y = 0; y < height; y++) {
+		const uint8* row = (const uint8*)bitmap->Bits()
+			+ y * bitmap->BytesPerRow();
+		for (int32 x = 0; x < width; x++) {
+			uint8 rgb[3] = { row[x * 4 + 2], row[x * 4 + 1], row[x * 4] };
+			fwrite(rgb, 1, 3, file);
+		}
+	}
+	fclose(file);
+	printf("  screen saved to %s\n", path);
+}
+
+
 static int
 check_pixels(float minimum)
 {
@@ -290,6 +317,8 @@ check_pixels(float minimum)
 		bad += percent < minimum;
 		n++;
 	}
+	if (bad > 0)
+		save_ppm(screen, "/tmp/r5/seamless-screen.ppm");
 	delete screen;
 	return bad == 0 && n > 0 ? 0 : 1;
 }
@@ -341,6 +370,41 @@ check_single(uint32 width, uint32 height)
 }
 
 
+static void
+send_mouse(port_id port, uint32 what, float x, float y, int32 buttons)
+{
+	r5host_event event;
+	memset(&event, 0, sizeof(event));
+	event.what = what;
+	event.when = system_time();
+	event.x = x / sShared->width;
+	event.y = y / sShared->height;
+	event.buttons = buttons;
+	event.clicks = 1;
+	write_port(port, R5HOST_EVENT_CODE, &event, sizeof(event));
+	snooze(20000);
+}
+
+
+static int
+drag(float x1, float y1, float x2, float y2)
+{
+	port_id port = find_port(R5HOST_INPUT_PORT);
+	if (port < 0) {
+		printf("  no \"%s\" port\n", R5HOST_INPUT_PORT);
+		return 1;
+	}
+	send_mouse(port, B_MOUSE_MOVED, x1, y1, 0);
+	send_mouse(port, B_MOUSE_DOWN, x1, y1, 1 /* B_PRIMARY_MOUSE_BUTTON */);
+	for (int i = 1; i <= 20; i++) {
+		send_mouse(port, B_MOUSE_MOVED, x1 + (x2 - x1) * i / 20,
+			y1 + (y2 - y1) * i / 20, 1 /* B_PRIMARY_MOUSE_BUTTON */);
+	}
+	send_mouse(port, B_MOUSE_UP, x2, y2, 0);
+	return 0;
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -355,6 +419,8 @@ main(int argc, char** argv)
 		return check_windows();
 	if (strcmp(argv[1], "pixels") == 0)
 		return check_pixels(argc > 2 ? atof(argv[2]) : 97);
+	if (strcmp(argv[1], "drag") == 0 && argc > 5)
+		return drag(atof(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]));
 	if (strcmp(argv[1], "single") == 0 && argc > 3)
 		return check_single(atoi(argv[2]), atoi(argv[3]));
 	fprintf(stderr, "seamlessprobe: unknown check %s\n", argv[1]);
