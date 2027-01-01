@@ -51,6 +51,11 @@ Goal 1, the whole R5 desktop in a window:
   started.
 - Only the BeOS 5.0.3 x86 app_server is known to the patch table;
   r5setup refuses any other.
+- Networking on 64-bit Renku: R5 programs use Renku's network directly
+  (R5's net_server isn't needed). NetPositive, PoorMan, ftp, ftpd and
+  telnet work. R5's own `ping` crashes after the first reply: it fills
+  8 bytes past the end of its 32-byte packet buffer (a bug in R5's ping
+  that R5's own libnet happened to hide), so it isn't a Renku problem.
 
 ## What R5 programs may change
 
