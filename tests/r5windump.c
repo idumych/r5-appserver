@@ -33,7 +33,8 @@ static r5host_windows sCopy;
 static int
 copy_list(void)
 {
-	for (int tries = 0; tries < 1000; tries++) {
+	int tries;
+	for (tries = 0; tries < 1000; tries++) {
 		uint32 serial = sArea->serial;
 		barrier();
 		if ((serial & 1) == 0) {
@@ -52,12 +53,13 @@ static void
 print_list(void)
 {
 	const char* kinds[] = { "", " DESKTOP", " DESKBAR" };
+	int i;
 	printf("serial %u heartbeat %u events %u enabled %u screen %dx%d"
 		" workspace %d/%d active %d count %d\n", sCopy.serial, sCopy.heartbeat,
 		sCopy.event_serial, sCopy.enabled,
 		sCopy.screen_width, sCopy.screen_height, sCopy.workspace,
 		sCopy.workspace_count, sCopy.active_token, sCopy.count);
-	for (int i = 0; i < sCopy.count && i < R5HOST_WINDOWS_MAX; i++) {
+	for (i = 0; i < sCopy.count && i < R5HOST_WINDOWS_MAX; i++) {
 		r5host_window* w = &sCopy.windows[i];
 		printf("%2d token %d team %d ws %#x layer %d feel %u look %u flags %#x"
 			"%s%s%s\n   frame (%d,%d)-(%d,%d) border %d/%d/%d/%d"
@@ -82,6 +84,7 @@ request(uint32 what, int32 token, int32 team, int32 l, int32 t, int32 r,
 	uint32 head = sArea->request_head;
 	r5host_window_request* slot = &sArea->requests[head % R5HOST_REQUESTS_MAX];
 	uint32 id = (uint32)system_time() | 1;
+	int i;
 	id += sId++;
 	slot->done = 0;
 	slot->what = what;
@@ -93,7 +96,7 @@ request(uint32 what, int32 token, int32 team, int32 l, int32 t, int32 r,
 	slot->id = id;
 	barrier();
 	sArea->request_head = head + 1;
-	for (int i = 0; i < 500; i++) {
+	for (i = 0; i < 500; i++) {
 		if (slot->done == id) {
 			printf("request %u: %s\n", what, strerror(slot->result));
 			return slot->result == B_OK ? 0 : 1;
@@ -109,11 +112,14 @@ int
 main(int argc, char** argv)
 {
 	area_id source = find_area(R5HOST_WINDOWS_AREA);
+	area_id area;
+	const char* command = argc > 1 ? argv[1] : "print";
+	int32 a = argc > 2 ? strtol(argv[2], NULL, 0) : 0;
 	if (source < 0) {
 		fprintf(stderr, "r5windump: no area \"%s\"\n", R5HOST_WINDOWS_AREA);
 		return 1;
 	}
-	area_id area = clone_area("r5windump", (void**)&sArea, B_ANY_ADDRESS,
+	area = clone_area("r5windump", (void**)&sArea, B_ANY_ADDRESS,
 		B_READ_AREA | B_WRITE_AREA, source);
 	if (area < 0) {
 		fprintf(stderr, "r5windump: clone: %s\n", strerror(area));
@@ -125,8 +131,6 @@ main(int argc, char** argv)
 			sArea->magic, sArea->version);
 		return 1;
 	}
-	const char* command = argc > 1 ? argv[1] : "print";
-	int32 a = argc > 2 ? strtol(argv[2], NULL, 0) : 0;
 #define ARG(n) (argc > (n) ? (int32)strtol(argv[n], NULL, 0) : 0)
 	if (strcmp(command, "print") == 0) {
 		if (copy_list() != 0)
@@ -135,6 +139,7 @@ main(int argc, char** argv)
 	} else if (strcmp(command, "watch") == 0) {
 		bigtime_t end = system_time() + (argc > 2 ? a : 30) * 1000000LL;
 		uint32 last = 1;
+
 		while (system_time() < end) {
 			if (sArea->serial != last && copy_list() == 0) {
 				last = sCopy.serial;

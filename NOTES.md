@@ -506,4 +506,8 @@ From R5's Terminal, stty, sh and telnet binaries:
 
   With seamless off and the same mouse moves: 0.42% / 1.41%. Under constant mouse motion the
   quick looks cost a little more than slow polling; in return, changes are seen at once.
+- 32-bit (r5as2, the shim, polling): the same list and geometry as on 64-bit. All requests work
+  (move/resize, activate, minimize, restore, close, quit, workspace, mode and back), and so does
+  seamless on/off. Idle with seamless on: 0.33% / 0.50%. Without r5run's emulation, polling is
+  cheap there, so the shim doesn't count wake-ups.
 - tests/r5windump (a Renku program) prints the area and puts requests in the ring.
