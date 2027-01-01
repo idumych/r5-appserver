@@ -476,6 +476,12 @@ From R5's Terminal, stty, sh and telnet binaries:
   screen by r5windows; then a start with R5HOST_SEAMLESS=1; no crash reports. Passed 3 runs in a row
   on accel 605c7fb (host 5f25f1c, r5side 7b1d881). One earlier run (host 2df4849) had 0.4% pixel
   matches once, not seen again; the probe now saves the screen to /tmp/r5/seamless-screen.ppm then.
+- Both frame styles (accel d517319 + later; host 2bea492, r5side bb1dc6d/74589ab, r5run rebuilt):
+  seamless64.sh part 1 R5 frames, part 2 'r5sl' frame=renku at run time (windows at R5's content
+  frame, a move of Terminal's Renku window moves R5's), part 3 R5HOST_SEAMLESS_FRAME=auto picks
+  Renku frames on r5x64-4 (no compositor; r5host.log says so). Passed 3 runs in a row. A Renku
+  window of another app (a Tracker window) over the R5 windows fails the pixel check: keep the top
+  left of the screen clear.
 - Pointer: R5's 16x16 cursor over R5 windows, Renku's (larger) hand over Renku's desktop and Deskbar
   (QEMU screenshots).
 

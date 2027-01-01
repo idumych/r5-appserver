@@ -270,9 +270,11 @@ check_windows()
 
 
 /*!	The share of rect's pixels where the screen shows what the frame buffer
-	has (RGB32 only). Renku windows above an R5 window lower it. */
+	has (RGB32 only). Pixels in any of the count rects in above (the R5
+	windows in front, with Renku's frame around them) are left out.
+	Returns 100 if nothing is left. */
 static float
-match(BBitmap* screen, BRect rect)
+match(BBitmap* screen, BRect rect, const BRect* above, int32 count)
 {
 	rect = rect & screen->Bounds()
 		& BRect(0, 0, sShared->width - 1, sShared->height - 1);
@@ -285,11 +287,16 @@ match(BBitmap* screen, BRect rect)
 		const uint32* b = (const uint32*)((const uint8*)screen->Bits()
 			+ y * screen->BytesPerRow());
 		for (int32 x = (int32)rect.left; x <= (int32)rect.right; x++) {
+			bool covered = false;
+			for (int32 i = 0; i < count && !covered; i++)
+				covered = above[i].Contains(BPoint(x, y));
+			if (covered)
+				continue;
 			same += ((a[x] ^ b[x]) & 0xffffff) == 0;
 			total++;
 		}
 	}
-	return total > 0 ? 100.0f * same / total : 0;
+	return total > 0 ? 100.0f * same / total : 100;
 }
 
 
@@ -330,17 +337,27 @@ check_pixels(float minimum)
 		return 1;
 	}
 	int bad = 0, n = 0;
+	BRect above[R5HOST_WINDOWS_MAX];
 	for (int32 i = 0; i < sList.count && i < R5HOST_WINDOWS_MAX; i++) {
 		const r5host_window& w = sList.windows[i];
 		if (!shown(w))
 			continue;
-		float percent = match(screen, expected(w));
+		float percent = match(screen, expected(w), above, n);
 		printf("  \"%s\": %.1f%% of the pixels match\n", w.title, percent);
 		bad += percent < minimum;
-		n++;
+		// Windows behind this one are compared only where it isn't; with
+		// Renku frames, Renku's tab and border go around it (generously).
+		BRect r = expected(w);
+		if (sRenkuFrames)
+			r.Set(r.left - 10, r.top - 40, r.right + 10, r.bottom + 10);
+		above[n++] = r;
 	}
-	if (bad > 0)
-		save_ppm(screen, "/tmp/r5/seamless-screen.ppm");
+	if (bad > 0) {
+		char path[64];
+		snprintf(path, sizeof(path), "/tmp/r5/seamless-screen-%lld.ppm",
+			(long long)(system_time() / 1000));
+		save_ppm(screen, path);
+	}
 	delete screen;
 	return bad == 0 && n > 0 ? 0 : 1;
 }

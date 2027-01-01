@@ -15,6 +15,9 @@
 #   window (Renku frames) moves both; switching back gives one window,
 #   R5's previous mode and every R5 window on R5's screen (Terminal was
 #   moved where the windowed mode doesn't reach); no crash reports.
+# Other Renku windows must not overlap the R5 windows (top left of the
+# screen, where R5 opens them): they may cover them, and the pixel check
+# then fails (seen with a Tracker window of Renku's own).
 # Stops a running R5 world first, and the world at the end. r5host's
 # settings file is put back as it was. One PASS/FAIL line per check;
 # exits 1 on any failure.
@@ -109,10 +112,18 @@ dragged_moved() {
 	[ -n "$4" ] && [ "$3" -gt $(($1 / 2)) ] && [ "$4" -gt $(($2 / 2)) ]
 }
 
+# Renku's screen saver covers every window: the pixel check can't pass
+# while it runs (nothing in the test counts as Renku input).
+screen_saver_note() {
+	ps | grep -q "[s]creen_blanker" &&
+		echo "  note: Renku's screen saver is running (screen_blanker); the pixel check sees it"
+}
+
 seamless_checks() {	# seamless_checks PART r5|renku
 	check "$1: R5 screen size equals Renku's" wait_until 25 "$PROBE" size
 	check "$1: one r5host window per R5 window, $2 frames" wait_until 10 "$PROBE" windows $2
 	sleep 1
+	screen_saver_note
 	check "$1: r5host windows show the frame buffer" wait_until 5 "$PROBE" pixels 97 $2
 }
 
