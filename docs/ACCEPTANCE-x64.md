@@ -51,12 +51,22 @@ No crash reports and no Renku crash alerts during the pass.
   clipboard count started at 0 (this branch).
 - r5host: drag-out to Renku; R5's own drag now ends on its source (5e3fd71).
 
+## Retest on main 6d4e5d0
+
+Merged main (with kobj's getcwd fix 5cfe746 and core 3f8a639) into
+x64/host, rebuilt r5run and the host programs on r5x64-4 and the 32-bit
+add-ons on r5as (addon-deps.sh passes), reinstalled with r5setup, and
+checked again:
+
+| Check | Result | Notes |
+|---|---|---|
+| Terminal started by run-r5.sh | PASS | no "could not get current directory"; `pwd` works |
+| `Tracker /boot/apps` started from a Renku shell through r5run | PASS | R5's Tracker opens the apps folder |
+| First copy R5 to Renku after start (StyledEdit Alt+C once) | PASS | Renku's clipboard has the text |
+| tests/smoke64.sh | PASS | all 10 checks |
+
 ## Open
 
-- A Terminal started by run-r5.sh (cwd R5_ROOT) prints "shell-init: could
-  not get current directory" at start: getcwd() can't walk up from R5's
-  /boot since R5_ROOT is hidden in Renku's /boot listing. Sent to fs.
-  Started from the Be menu it is fine.
 - Alt+F1..F4 switch Renku's workspaces, not R5's: Renku's app_server takes
   them before r5host sees them. R5's Workspaces preference and Deskbar work.
 - PoorMan and a local ftpd were not tried in this pass.
