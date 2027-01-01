@@ -132,6 +132,10 @@ push_st0(ucontext_t* context, double value)
 }
 
 
+/* R5-caught signals that came while r5run served an R5 call */
+static __thread int sInCall;
+static __thread uint32_t sPendingSignals;
+
 /* kobj_stats.c: R5RUN_STATS counters */
 extern uint32_t* r5_call_counts;
 extern uint32_t r5_fast_find_thread_count;
@@ -264,17 +268,8 @@ typedef struct r5_thread {
 
 static r5_thread sThreads[TLS_SLOTS];
 static __thread r5_thread* sCurrent;
-/* Alternate stacks of exited threads, for reuse. An exiting thread hands
-   its stack in while it still runs on it (r5_exit_thread is called inside
-   the trap handler), so a stack is only reused once its owner is gone:
-   reused earlier, a new thread's first trap wrote its signal frame over the
-   dying thread's frames, which then returned to 0 (app_server, about one
-   start in 15). */
-typedef struct free_alt_stack {
-	void*		stack;
-	thread_id	owner;
-} free_alt_stack;
-static free_alt_stack sFreeAltStacks[64];
+static void* sFreeAltStacks[64];
+static thread_id sFreeAltOwners[64];	/* reusable once this thread is gone */
 static int sFreeAltCount;
 
 
@@ -354,14 +349,17 @@ alloc_slot(void)
 static void*
 alloc_alt_stack(void)
 {
+	/* An exiting thread gives its stack back while still running on it:
+	   take only stacks whose thread has ended. */
 	void* stack = NULL;
-	thread_info info;
 	spin_lock(&sSlotLock);
-	for (int i = 0; i < sFreeAltCount; i++) {
-		if (get_thread_info(sFreeAltStacks[i].owner, &info) == B_OK)
-			continue;	/* still exiting, on that stack */
-		stack = sFreeAltStacks[i].stack;
+	for (int i = sFreeAltCount - 1; i >= 0; i--) {
+		thread_info info;
+		if (get_thread_info(sFreeAltOwners[i], &info) == B_OK)
+			continue;
+		stack = sFreeAltStacks[i];
 		sFreeAltStacks[i] = sFreeAltStacks[--sFreeAltCount];
+		sFreeAltOwners[i] = sFreeAltOwners[sFreeAltCount];
 		break;
 	}
 	spin_unlock(&sSlotLock);
@@ -511,9 +509,8 @@ r5_exit_thread(int32_t status)
 		sigaltstack(&off, NULL);
 		spin_lock(&sSlotLock);
 		if (sFreeAltCount < 64) {
-			sFreeAltStacks[sFreeAltCount].stack = thread->alt_stack;
-			sFreeAltStacks[sFreeAltCount].owner = find_thread(NULL);
-			sFreeAltCount++;
+			sFreeAltOwners[sFreeAltCount] = find_thread(NULL);
+			sFreeAltStacks[sFreeAltCount++] = thread->alt_stack;
 		}
 		spin_unlock(&sSlotLock);
 		if (thread->stack >= 0)
@@ -792,17 +789,65 @@ r5_host_signal(int sig, void* info, void* opaque)
 {
 	(void)info;
 	ucontext_t* context = (ucontext_t*)opaque;
+	/* First, before any other syscall: a fault of the interrupted R5 code
+	   (the SIGILL of an int $0x25) may be queued behind this signal, and
+	   would otherwise be delivered here, in 64-bit code, at the next
+	   syscall's return. The sigreturn unblocks them. */
+	sigset_t faults;
+	sigemptyset(&faults);
+	sigaddset(&faults, SIGILL);
+	sigaddset(&faults, SIGSEGV);
+	sigaddset(&faults, SIGBUS);
+	sigaddset(&faults, SIGFPE);
+	sigaddset(&faults, SIGTRAP);
+	sigprocmask(SIG_BLOCK, &faults, NULL);
 	if (tail_of(context)->cs != CODE32) {
-		/* In r5run's own code (an R5 call in the trap handler): block the
-		   signal for the rest of the call and send it again. It stays
-		   pending until the trap handler's sigreturn restores R5's mask,
-		   then comes into 32-bit code. Only R5-caught signals get here;
-		   the others keep their default action at any time. */
+		/* In r5run's own code. During an R5 call the trap handler delivers
+		   it into R5's context when the call is done (a blocking call is
+		   interrupted by this handler having run). Sending it again to be
+		   delivered after the trap handler's sigreturn broke R5's
+		   registers on this kernel (telnet's SIGINT to its select thread).
+		   Elsewhere (thread start): block it for the rest of that code and
+		   send it again. Only R5-caught signals get here; the others keep
+		   their default action at any time. */
+		if (sInCall && sig > 0 && sig < 32) {
+			sPendingSignals |= 1u << sig;
+			return;
+		}
 		sigaddset(&context->uc_sigmask, sig);
 		send_signal(find_thread(NULL), sig);
 		return;
 	}
+	/* At an int $0x25/$0x26 whose SIGILL may already be queued behind this
+	   signal: moving eip to R5's handler would turn that SIGILL into a
+	   "crash" at the handler's first instruction. Wait for the trap, which
+	   comes next either way, and deliver after its call. */
+	uint32_t eip = (uint32_t)context->uc_mcontext.rip;
+	const uint8_t* op = (const uint8_t*)r5_ptr(eip);
+	if (sig > 0 && sig < 32 && r5_check_range(eip, 2, 0) == 0
+		&& op[0] == 0xcd && (op[1] == 0x25 || op[1] == 0x26)) {
+		sPendingSignals |= 1u << sig;
+		return;
+	}
 	deliver_r5_signal(sig, context);
+}
+
+
+/*!	Delivers the signals that waited for an R5 call into R5's context.
+	Signals stay blocked until the trap handler's sigreturn restores the
+	mask, so none can slip in between. */
+static void
+deliver_pending(ucontext_t* context)
+{
+	sigset_t all;
+	sigfillset(&all);
+	sigprocmask(SIG_BLOCK, &all, NULL);
+	sInCall = 0;
+	while (sPendingSignals != 0) {
+		int pending = __builtin_ctz(sPendingSignals);
+		sPendingSignals &= ~(1u << pending);
+		deliver_r5_signal(pending, context);
+	}
 }
 
 
@@ -820,7 +865,9 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 	}
 	uint32_t eip = (uint32_t)r->rip;
 	const uint8_t* op = (const uint8_t*)r5_ptr(eip);
-	if (sig == SIGILL && tail->trap_number == 13
+	/* trap 13: the #GP of int $0x25. 99: the same SIGILL, delivered late
+	   (behind another signal) at a syscall's return. */
+	if (sig == SIGILL && (tail->trap_number == 13 || tail->trap_number == 99)
 		&& r5_check_range(eip, 2, 0) == 0 && op[0] == 0xcd) {
 		if (op[1] == 0x25) {
 			if ((uint32_t)r->rax == 0xfff1) {
@@ -829,12 +876,19 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 				fprintf(stderr, "[%d] free(%#x) from %#x\n",
 					(int)find_thread(NULL), sp[1], sp[0]);
 				r->rip = eip + 2;
+				deliver_pending(context);
 				return;
 			}
-			if ((uint32_t)r->rax == R5RUN_SIGRETURN)
+			if ((uint32_t)r->rax == R5RUN_SIGRETURN) {
 				r5_sigreturn(context);
-			else
+				deliver_pending(context);
+			} else {
+				sInCall = 1;
 				dispatch(context);
+				/* signals that came during the call, into R5's context;
+				   the sigreturn restores the mask */
+				deliver_pending(context);
+			}
 			return;
 		}
 		if (op[1] == 0x26) {
@@ -843,6 +897,7 @@ trap_handler(int sig, siginfo_t* info, void* opaque)
 				r5_fast_find_thread_count++;
 			r->rax = (uint32_t)find_thread(NULL);
 			r->rip = eip + 2;
+			deliver_pending(context);
 			return;
 		}
 	}
