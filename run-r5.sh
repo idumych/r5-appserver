@@ -131,3 +131,11 @@ launch $SERVERS/midi_server
 launch beos/system/Tracker
 sleep 1
 launch beos/system/Deskbar
+# r5windows keeps the R5 window list for r5host's seamless mode
+# (tools/r5windows.cpp); it idles until r5host turns seamless mode on.
+# It is an R5 program, so it runs from R5_ROOT: install or update it there.
+if [ -f "$HERE/build/r5windows" ]; then
+	cmp -s "$HERE/build/r5windows" "$R5_ROOT/beos/system/servers/r5windows" ||
+		cp "$HERE/build/r5windows" "$R5_ROOT/beos/system/servers/r5windows"
+	launch beos/system/servers/r5windows
+fi

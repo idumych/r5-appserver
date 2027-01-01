@@ -448,3 +448,136 @@ From R5's Terminal, stty, sh and telnet binaries:
   exempt in the POSIX calls.
 - R5's Tracker shows "Sorry, could not create a new folder." in /boot/system/settings; browsing works.
 - system, popen and exec[lv]p? run through the shim's execve: "/bin/sh" is R5's bash 2.03.
+
+## Seamless mode: accelerant side (accelerant/r5host.c; tested on r5x64-4)
+- r5host sets seamless_width/height (r5host_shared) to Renku's screen size before R5 starts, with a
+  frame buffer that holds it; the accelerant adds that size in all 4 colour spaces to its modes. The
+  mode list uses the size the last mode_count saw. The switch is R5's own BScreen::SetMode from an R5
+  program (r5side's helper; tests/r5mode.cpp does it by hand).
+- R5 libbe: SetMode(mode, def) = SetMode(0xffffffff, mode, def), app_server command 0xeeb. After a
+  switch of the current workspace, GetMode(i) gave the new size for all 9 workspaces. A switch takes
+  about 1 ms; r5host follows.
+- Tested 1024x768 <-> 1280x800 and 1920x1080 (8.3 MB frame buffer at 0x6c000000 in every r5run team):
+  Tracker's desktop and Deskbar follow (Deskbar moves to the new top right), StyledEdit draws.
+  R5 does not move windows back on screen when the screen shrinks (tests/r5win.cpp: a window at
+  1000,600 stays there after 1280x800 -> 1024x768): whoever restores the windowed mode must move them.
+- Cursor: the hardware cursor path (see "BDirectWindow and full screen") already keeps it out of the
+  frame buffer; checked under the pointer with r5shot.
+- Dirty tracking: the app_server asks for hooks 0x400-0x403 (blit, fill, invert, span) but draws text,
+  bitmaps and everything else straight into the frame buffer, so the accelerant can't list what
+  changed; r5host keeps comparing rows. Cost of a full compare on r5x64-4 (tests/scanbench.c, ms per
+  frame, r5host's 32-bit words / 64-bit words): 1280x800 0.32 / 0.23, 1920x1080 0.71 / 0.54,
+  2560x1440 1.41 / 1.13; a full copy costs 0.22 / 0.45 / 0.96. So 30 Hz at 1920x1080 is about 2% of
+  one CPU, the 8 Hz idle poll 0.5%.
+- Test: tests/seamless64.sh (with build/seamlessprobe) on r5x64-4. Windowed start, StyledEdit and
+  Terminal, 'r5sl' on: R5's size = Renku's, one r5host window per shown R5 window at its footprint,
+  screen pixels = frame buffer, an R5 drag of Terminal's tab (r5host_events on "r5host input") moves
+  its r5host window; 'r5sl' off: one "BeOS R5" window, R5 back at 1024x768, Terminal moved back on
+  screen by r5windows; then a start with R5HOST_SEAMLESS=1; no crash reports. Passed 3 runs in a row
+  on accel 605c7fb (host 5f25f1c, r5side 7b1d881). One earlier run (host 2df4849) had 0.4% pixel
+  matches once, not seen again; the probe now saves the screen to /tmp/r5/seamless-screen.ppm then.
+- Both frame styles (accel d517319 + later; host 2bea492, r5side bb1dc6d/74589ab, r5run rebuilt):
+  seamless64.sh part 1 R5 frames, part 2 'r5sl' frame=renku at run time (windows at R5's content
+  frame, a move of Terminal's Renku window moves R5's), part 3 R5HOST_SEAMLESS_FRAME=auto picks
+  Renku frames on r5x64-4 (no compositor; r5host.log says so). Passed 3 runs in a row. A Renku
+  window of another app (a Tracker window) over the R5 windows fails the pixel check: keep the top
+  left of the screen clear.
+- Pointer: R5's 16x16 cursor over R5 windows, Renku's (larger) hand over Renku's desktop and Deskbar
+  (QEMU screenshots).
+
+## Seamless mode: the R5 window list (tools/r5windows.cpp; tested on r5x64-2)
+- r5windows is an R5 program (gcc 2.95, R5's libbe, classes declared by hand). It creates the area
+  "r5host windows" (accelerant/r5host_shared.h) and fills it. run-r5.sh copies it into
+  R5_ROOT/beos/system/servers and starts it: r5run can't run an R5 program from outside R5_ROOT,
+  because R5 libbe then can't find its own image. It marks itself B_BACKGROUND_APP (attribute on
+  its own file) so R5's Deskbar doesn't list it.
+- R5 libbe's private calls, checked with objdump:
+  - `int32* get_token_list(team_id, int32* count)` is app_server command 0xf20 and returns a
+    malloc'd token array; team -1 gives every window, front to back.
+  - `window_info* get_window_info(int32 token)` is 0xf1e and returns a malloc'd struct (team,
+    server_token, thread, client_token, client_port, workspaces, layer, feel, flags,
+    left/top/right/bottom, show_hide_level, is_mini, name).
+  - `do_window_action(int32 token, int32 action, BRect, bool zoom)` is 0xf1f: 0 minimizes, 1
+    brings to front (and restores). R5's BRect has a copy constructor, so gcc 2.95 passes it by
+    reference.
+  - The private `BMessenger(team, port, token, bool)` stores port at +0, token at +4, team at +8.
+    With client_port/client_token it reaches the window's BWindow, for scripting ("Look", "Frame",
+    "Hidden") and B_QUIT_REQUESTED.
+- window_info's frame is the window's whole footprint, tab height included, not BWindow::Frame().
+  Measured with tests/r5looks.cpp and r5shot:
+  - Titled and document windows: 5 px border, 19 px tab, tab width = be_bold_font title width
+    + 36, + 18 each for the close and zoom boxes.
+  - Floating windows: 3 px border, 15 px tab, be_plain_font + 23, + 14 per box.
+  - Modal windows have a 5 px border with no tab; bordered windows 1 px; no-border windows 0.
+  - The tab starts at the footprint's left edge and is clipped to the window's width.
+- window_info has no "active" flag. r5windows takes the frontmost normal-feel window that is
+  shown on the current workspace.
+- Minimized windows have is_mini and show_hide_level > 0.
+- Tracker's desktop window is feel 1024, titled "Desktop". Deskbar's window is titled "Deskbar".
+  Both can be hidden by scripting "Hidden"; with the desktop window hidden, the app_server shows
+  the desktop colour.
+- BScreen::SetMode(i, ...) on the current workspace changes what GetMode returns for the others,
+  so r5windows reads every workspace's mode before it sets any. R5 doesn't move windows back on
+  screen when the screen shrinks; RESTORE_MODE does that by scripting "Frame".
+- Window events: R5's app_server does not send B_WINDOW_ACTIVATED, B_WINDOW_MOVED or mouse and
+  key events as BMessages over the window's port. It puts them in a queue it shares with the
+  window, and writes only a 22-byte "_EVP" message (port code 1) to wake the window. On 64-bit,
+  x64/kobj_windows.c counts those writes in the app_server's r5run (event_serial, event_sem).
+  So the active window can't be read from those messages. r5windows takes the frontmost shown
+  window of the registrar's active app (BRoster::GetActiveAppInfo).
+- Cost: a full read is one get_token_list plus one get_window_info per window, about 0.3 ms of
+  app_server round trip each under r5run.
+  - With wake-ups (64-bit, seamless on): on each wake-up, a quick look (token order and the two
+    frontmost windows' window_info) every 30 ms while they come and for 150 ms after. A full
+    read follows only if the quick look changed, plus a full read every 500 ms as a safety net.
+  - Without (32-bit): a full read every 30 ms for a second after a change, then every 100 ms.
+  - Seamless off: once a second.
+- CPU with 7 windows, seamless on, measured with get_team_usage_info over 10 s (r5windows /
+  the R5 app_server):
+
+  | Case | Before (polling) | After (wake-ups) |
+  |---|---|---|
+  | Idle | 0.85% / 1.18% | 0.29% / 0.52% |
+  | 60 Hz mouse moves through r5host's input port | 0.84% / 1.91% | 1.05% / 2.06% |
+
+  With seamless off and the same mouse moves: 0.42% / 1.41%. Under constant mouse motion the
+  quick looks cost a little more than slow polling; in return, changes are seen at once.
+- 32-bit (r5as2, the shim, polling): the same list and geometry as on 64-bit. All requests work
+  (move/resize, activate, minimize, restore, close, quit, workspace, mode and back), and so does
+  seamless on/off. Idle with seamless on: 0.33% / 0.50%. Without r5run's emulation, polling is
+  cheap there, so the shim doesn't count wake-ups.
+- tests/r5windump (a Renku program) prints the area and puts requests in the ring.
+
+## Seamless mode: the Renku side (host/seamless.cpp, host/r5host.cpp; tested on r5x64-1 and r5as2)
+
+- Switch: the "BeOS R5" window's View > Seamless windows, Command+Shift+S in any R5 window or the
+  "BeOS R5" window, or BMessage 'r5sl' (optional bool "on") to application/x-vnd.idumych-r5host.
+  Kept as "seamless 0|1" in ~/config/settings/r5host_settings; R5HOST_SEAMLESS=0|1 overrides it. Started
+  in seamless mode, r5host keeps the "BeOS R5" window hidden until r5windows' area is there (shown
+  after 20 s without it).
+- r5host sets seamless_width/height to Renku's screen size and sizes the frame buffer for it; on the
+  switch it sets enabled, desktop_color (Renku's) and host_team, and asks SET_MODE (again every 5 s
+  while R5 has another size). Back to the window: RESTORE_MODE, enabled 0, and the window follows the
+  restored mode.
+- One borderless BWindow per R5 window of kind normal, not hidden, on R5's current workspace; its
+  frame is the footprint (content frame grown by the borders, with the tab). Menus, alerts and other
+  windows with a feel other than normal or no tab get B_FLOATING_APP_WINDOW_FEEL and B_AVOID_FOCUS
+  (no Deskbar entry). All are on all Renku workspaces; R5's workspace is never switched (the simple
+  choice: R5 windows on its other workspaces aren't in the frame buffer, so they aren't shown).
+- Pixels: FrameMirror compares R5's frame buffer with its copy row by row (0.3 ms at 1280x800, accel
+  measured it) and gives the changed rows as bands; each window invalidates only where a band crosses it.
+- Input: mouse and keys go to the input port as before, with x, y = screen point / R5 screen size (R5's
+  screen is at Renku's 0,0). A mouse down sets B_POINTER_EVENTS, so a drag on R5's tab keeps reaching R5
+  while the pointer leaves the Renku window, and R5 moves its window; the Renku window follows the list.
+- Both ways: a first click activates the Renku window (Renku doesn't for B_WILL_ACCEPT_FIRST_CLICK) and
+  R5 gets the click; Deskbar activation sends ACTIVATE; Deskbar Ctrl+click (minimize) and restore send
+  MINIMIZE/RESTORE; R5 minimizing (double click on the tab) minimizes the Renku window; closing the Renku
+  window (B_QUIT_REQUESTED) sends CLOSE; a Renku-side move (scripting) sends MOVE_RESIZE. R5's stacking is
+  applied with SendBehind when its order changes, and R5's active window is activated in Renku if the
+  user is in R5 (one of ours is active) or the window is new. Windows are created back to front and the
+  activation Renku gives a window it shows is not sent to R5, so a mode switch keeps R5's order.
+- Limits: Renku's desktop isn't composited in QEMU (is_composited_desktop() is false), so a window can't
+  be shaped: the strip right of R5's tab shows what R5 has there (the R5 window below, or R5's desktop
+  in Renku's desktop colour). All R5 windows are one Deskbar entry "r5host" (one team); Renku has no
+  per-window icons, so the R5 icons in the list aren't used. R5's Deskbar is always hidden in seamless
+  mode. Dragging files out of R5 to Renku works only in the window mode.
