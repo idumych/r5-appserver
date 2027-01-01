@@ -197,16 +197,37 @@ private:
 /*!	Sends mouse and keyboard messages for the screen view to the R5
 	input_server's r5host_input add-on, through a port.
 */
-static void
-forward_event(BMessage* message, BView* view)
+static port_id
+input_port()
 {
 	static port_id port = -1;
-	if (port < 0) {
+	if (port < 0)
 		port = create_port(64, R5HOST_INPUT_PORT);
-		if (port < 0)
-			return;
-	}
+	return port;
+}
 
+
+/*!	A pointer event of r5host's own for R5: x, y 0..1 across the screen. */
+static void
+send_pointer(uint32 what, float x, float y, int32 buttons)
+{
+	r5host_event event;
+	memset(&event, 0, sizeof(event));
+	event.what = what;
+	event.when = system_time();
+	event.x = x;
+	event.y = y;
+	event.buttons = buttons;
+	event.modifiers = modifiers();
+	write_port_etc(input_port(), R5HOST_EVENT_CODE, &event, sizeof(event),
+		B_RELATIVE_TIMEOUT, 0);
+}
+
+
+static r5host_event
+forward_event(BMessage* message, BView* view)
+{
+	port_id port = input_port();
 	r5host_event event;
 	memset(&event, 0, sizeof(event));
 	event.what = message->what;
@@ -252,8 +273,11 @@ forward_event(BMessage* message, BView* view)
 			(char*)&event.what, (long)event.key, (long)event.modifiers,
 			event.bytes, (long)event.buttons);
 	}
-	write_port_etc(port, R5HOST_EVENT_CODE, &event, sizeof(event),
-		B_RELATIVE_TIMEOUT, 0);
+	if (port >= 0) {
+		write_port_etc(port, R5HOST_EVENT_CODE, &event, sizeof(event),
+			B_RELATIVE_TIMEOUT, 0);
+	}
+	return event;
 }
 
 
@@ -266,7 +290,11 @@ public:
 		fIdle(0),
 		fTick(0),
 		fCursorSerial(0),
-		fDragSerial(0)
+		fDragSerial(0),
+		fDragging(false),
+		fOutsideLogged(false),
+		fDownX(0),
+		fDownY(0)
 	{
 		fView = new ScreenView(Bounds(), shared);
 		AddChild(fView);
@@ -291,17 +319,29 @@ public:
 	{
 		switch (message->what) {
 			case B_MOUSE_DOWN:
+			{
 				fView->SetMouseEventMask(B_POINTER_EVENTS,
 					B_NO_POINTER_HISTORY);
 				fIdle = 0;
-				forward_event(message, fView);
+				fDragging = false;
+				r5host_event event = forward_event(message, fView);
+				fDownX = event.x;
+				fDownY = event.y;
 				return;
+			}
 			case B_MOUSE_MOVED:
 				fIdle = 0;
-				forward_event(message, fView);
-				DragOut(message);
+				if (!DragOut(message))
+					forward_event(message, fView);
 				return;
 			case B_MOUSE_UP:
+				fIdle = 0;
+				if (fDragging) {
+					fDragging = false;
+					return;
+				}
+				forward_event(message, fView);
+				return;
 			case B_MOUSE_WHEEL_CHANGED:
 				fIdle = 0;
 				forward_event(message, fView);
@@ -385,21 +425,42 @@ public:
 
 	/*!	The pointer left the window with a button held while an R5 program
 		drags files (r5run records them in sDrag): starts a Renku drag of
-		them, so Renku's Tracker copies or moves them on a drop. */
-	void DragOut(BMessage* message)
+		them, so Renku's Tracker copies or moves them on a drop. R5's own
+		drag then ends where it started: r5host sends R5 the button-up at
+		the mouse-down point (a drop on the source does nothing) and keeps
+		the pointer from R5 until the Renku drag's button goes up.
+		Returns true when the event is not for R5. */
+	bool DragOut(BMessage* message)
 	{
 		int32 buttons = 0;
 		BPoint where;
-		if (sDrag == NULL || message->FindInt32("buttons", &buttons) != B_OK
-			|| buttons == 0 || message->FindPoint("be:view_where", &where)
-				!= B_OK
-			|| fView->Bounds().Contains(where))
-			return;
+		message->FindInt32("buttons", &buttons);
+		if (fDragging) {
+			if (buttons == 0)
+				fDragging = false;
+			return true;
+		}
+		if (buttons == 0 || sDrag == NULL
+			|| message->FindPoint("be:view_where", &where) != B_OK
+			|| fView->Bounds().Contains(where)) {
+			fOutsideLogged = false;
+			return false;
+		}
 		uint32 serial = atomic_get((int32*)&sDrag->serial);
 		int32 count = sDrag->count;
+		bigtime_t age = system_time() - sDrag->when;
 		if (serial == fDragSerial || count <= 0 || count > R5HOST_DRAG_MAX
-			|| system_time() - sDrag->when > 30000000)
-			return;
+			|| age > 30000000) {
+			if (!fOutsideLogged) {
+				fprintf(stderr, "r5host: out of the window with buttons %#x: "
+					"no new R5 drag (serial %u, last %u, count %d, age %lld "
+					"ms)\n", (unsigned)buttons, (unsigned)serial,
+					(unsigned)fDragSerial, (int)count,
+					(long long)(age / 1000));
+				fOutsideLogged = true;
+			}
+			return false;
+		}
 		fDragSerial = serial;
 		BMessage drag(B_SIMPLE_DATA);
 		for (int32 i = 0; i < count; i++) {
@@ -408,13 +469,22 @@ public:
 			entry_ref ref;
 			if (get_ref_for_path(path, &ref) == B_OK)
 				drag.AddRef("refs", &ref);
+			else
+				fprintf(stderr, "r5host: drag: no entry for %s\n", path);
 		}
 		if (!drag.HasRef("refs"))
-			return;
+			return false;
 		drag.AddInt32("be:actions", B_COPY_TARGET);
 		drag.AddInt32("be:actions", B_MOVE_TARGET);
 		BPoint offset(8, 8);
 		fView->DragMessage(&drag, BRect(where - offset, where + offset));
+		fprintf(stderr, "r5host: drag of %d file(s) out of R5 to Renku "
+			"(serial %u)\n", (int)count, (unsigned)serial);
+		// End R5's drag on its source.
+		send_pointer(B_MOUSE_MOVED, fDownX, fDownY, buttons);
+		send_pointer(B_MOUSE_UP, fDownX, fDownY, 0);
+		fDragging = true;
+		return true;
 	}
 
 	//!	Files dropped on the window: to the r5host_input add-on, which drops
@@ -500,6 +570,9 @@ private:
 	uint32		fTick;
 	uint32		fCursorSerial;
 	uint32		fDragSerial;
+	bool		fDragging;
+	bool		fOutsideLogged;
+	float		fDownX, fDownY;
 };
 
 
