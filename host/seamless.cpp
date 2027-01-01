@@ -26,9 +26,22 @@
 #include <string.h>
 
 
+#ifndef B_TRANSPARENT_WINDOW
+#	define B_TRANSPARENT_WINDOW	0x80000000	// RenkuOS
+#endif
+
+// RenkuOS: is the desktop built by a compositor? Weak, for Renku builds
+// without it (then: no).
+extern "C" bool is_composited_desktop() __attribute__((weak));
+
+
 static bool sQuitting = false;
 static BMessenger sHost;
 	// the "BeOS R5" window, for Command+Shift+S
+
+static const uint32 kMoveFlags = B_NOT_MOVABLE | B_NOT_CLOSABLE
+	| B_NOT_ZOOMABLE | B_NOT_MINIMIZABLE | B_NOT_RESIZABLE
+	| B_NOT_H_RESIZABLE | B_NOT_V_RESIZABLE;
 
 
 //!	Draws its window's part of R5's screen.
@@ -36,23 +49,45 @@ class SeamlessView : public BView {
 public:
 	SeamlessView(BRect frame, FrameMirror* mirror)
 		: BView(frame, "r5 window", B_FOLLOW_ALL, B_WILL_DRAW),
-		fMirror(mirror)
+		fMirror(mirror),
+		fShaped(false)
 	{
 		SetViewColor(B_TRANSPARENT_COLOR);
 	}
 
+	/*!	On a composited desktop with R5's frame: only the frame and the tab
+		are drawn; the rest stays clear (see-through, clicks go behind). In
+		window coordinates. */
+	void SetShape(BRect body, BRect tab)
+	{
+		fShaped = true;
+		fBody = body;
+		fTab = tab;
+	}
+
 	virtual void Draw(BRect updateRect)
 	{
+		if (!fShaped) {
+			DrawPart(updateRect);
+			return;
+		}
+		DrawPart(updateRect & fBody);
+		if (fTab.IsValid())
+			DrawPart(updateRect & fTab);
+	}
+
+	void DrawPart(BRect rect)
+	{
 		BBitmap* bitmap = fMirror->Bitmap();
-		if (bitmap == NULL)
+		if (bitmap == NULL || !rect.IsValid())
 			return;
 		BPoint origin = Window()->Frame().LeftTop();
-		BRect source = updateRect.OffsetByCopy(origin);
+		BRect source = rect.OffsetByCopy(origin);
 		// Outside R5's screen (a smaller mode while switching): black.
 		BRect inside = source & bitmap->Bounds();
 		if (inside != source) {
 			SetHighColor(0, 0, 0);
-			FillRect(updateRect);
+			FillRect(rect);
 		}
 		if (!inside.IsValid())
 			return;
@@ -62,25 +97,37 @@ public:
 
 private:
 	FrameMirror*	fMirror;
+	bool			fShaped;
+	BRect			fBody, fTab;
 };
 
 
+/*!	A Renku window for an R5 window. With Renku's frame it covers R5's
+	content area and Renku's decorator draws the tab and border (moving,
+	resizing, zooming, closing and minimizing there go to R5); with R5's
+	frame it is borderless and covers what R5 draws, tab included. */
 class SeamlessWindow : public BWindow {
 public:
 	SeamlessWindow(Seamless* owner, const r5host_window& info, BRect frame,
-		bool listed)
-		: BWindow(frame, info.title, B_NO_BORDER_WINDOW_LOOK,
+		window_look look, bool listed, uint32 flags, bool renkuFrame)
+		: BWindow(frame, info.title, look,
 			listed ? B_NORMAL_WINDOW_FEEL : B_FLOATING_APP_WINDOW_FEEL,
-			B_WILL_ACCEPT_FIRST_CLICK | B_NOT_RESIZABLE | B_NOT_ZOOMABLE
-				| (listed ? 0 : B_AVOID_FOCUS),
+			B_WILL_ACCEPT_FIRST_CLICK | (listed ? 0 : B_AVOID_FOCUS)
+				| (renkuFrame ? (flags & kMoveFlags)
+					: (flags & B_NOT_CLOSABLE) | B_NOT_RESIZABLE
+						| B_NOT_ZOOMABLE),
 			B_ALL_WORKSPACES),
 		fOwner(owner),
 		fToken(info.token),
 		fListed(listed),
+		fRenkuFrame(renkuFrame),
 		fFootprint(frame),
 		fFromR5(false),
 		fMinimized(false),
 		fR5Minimized(false),
+		fPending(false),
+		fClosing(false),
+		fUserUntil(0),
 		fCreated(system_time())
 	{
 		fR5Frame.Set(info.frame_left, info.frame_top, info.frame_right,
@@ -92,8 +139,16 @@ public:
 
 	int32 Token() const { return fToken; }
 	bool Listed() const { return fListed; }
+	bool RenkuFrame() const { return fRenkuFrame; }
 	BRect Footprint() const { return fFootprint; }
 	bool IsMinimizedHere() const { return fMinimized; }
+	bool HasPending() const { return fPending; }
+	//!	Quits without telling R5 (a minimized window is restored first).
+	void Close()
+	{
+		fClosing = true;
+		Quit();
+	}
 	SeamlessView* View() const { return fView; }
 
 	//!	Follows R5: title, place, minimized. Call with the window locked.
@@ -105,7 +160,8 @@ public:
 			strlcpy(fTitle, info.title, sizeof(fTitle));
 			SetTitle(fTitle);
 		}
-		if (frame != fFootprint) {
+		// While the user moves or resizes it here, R5 lags behind.
+		if (frame != fFootprint && !fPending && system_time() > fUserUntil) {
 			if (frame.LeftTop() != fFootprint.LeftTop())
 				MoveTo(frame.LeftTop());
 			if (frame.Width() != fFootprint.Width()
@@ -123,6 +179,26 @@ public:
 				fFromR5 = false;
 			}
 		}
+	}
+
+	//!	Sends a move or resize made here to R5. Call with the window locked.
+	void FlushPending()
+	{
+		if (!fPending || fOwner->Outstanding() > R5HOST_REQUESTS_MAX / 2)
+			return;
+		BRect frame = Frame();
+		BRect wanted = frame;
+		if (!fRenkuFrame) {
+			// R5's frame: the footprint moved, R5's frame by as much.
+			wanted = fR5Frame.OffsetByCopy(frame.left - fFootprint.left,
+				frame.top - fFootprint.top);
+		}
+		fPending = false;
+		fUserUntil = system_time() + 500000;
+		fFootprint = frame;
+		fOwner->Request(R5HOST_REQUEST_MOVE_RESIZE, fToken,
+			(int32)wanted.left, (int32)wanted.top, (int32)wanted.right,
+			(int32)wanted.bottom);
 	}
 
 	virtual void DispatchMessage(BMessage* message, BHandler* handler)
@@ -193,7 +269,7 @@ public:
 	//!	Minimized or restored from Renku's Deskbar, or following R5.
 	virtual void Minimize(bool minimize)
 	{
-		if (!fFromR5 && minimize != fMinimized) {
+		if (!fFromR5 && !fClosing && minimize != fMinimized) {
 			fOwner->Request(minimize ? R5HOST_REQUEST_MINIMIZE
 				: R5HOST_REQUEST_RESTORE, fToken);
 		}
@@ -201,24 +277,33 @@ public:
 		BWindow::Minimize(minimize);
 	}
 
-	/*!	Moved on the Renku side (scripting, a window manager; R5's own moves
-		come from Update(), which sets fFootprint first): R5 moves it too. */
+	/*!	Moved or resized on the Renku side (Renku's tab and border, zoom,
+		scripting; R5's own changes come from Update(), which sets
+		fFootprint first): R5 follows, from FlushPending(). */
 	virtual void FrameMoved(BPoint where)
 	{
-		BPoint now = Frame().LeftTop();
-		if (where != now || now == fFootprint.LeftTop())
-			return;	// an older move, or ours
-		BPoint delta = now - fFootprint.LeftTop();
-		fOwner->Request(R5HOST_REQUEST_MOVE_RESIZE, fToken,
-			(int32)(fR5Frame.left + delta.x), (int32)(fR5Frame.top + delta.y),
-			(int32)(fR5Frame.right + delta.x),
-			(int32)(fR5Frame.bottom + delta.y));
+		if (where == Frame().LeftTop())
+			UserChanged();
+	}
+
+	virtual void FrameResized(float width, float height)
+	{
+		if (width == Frame().Width() && height == Frame().Height())
+			UserChanged();
+	}
+
+	void UserChanged()
+	{
+		if (Frame() == fFootprint)
+			return;	// ours
+		fPending = true;
+		FlushPending();
 	}
 
 	//!	Closed from Renku: R5 closes it, as with its close box.
 	virtual bool QuitRequested()
 	{
-		if (Seamless::Quitting())
+		if (Seamless::Quitting() || fClosing)
 			return true;
 		fOwner->Request(R5HOST_REQUEST_CLOSE, fToken);
 		return false;
@@ -228,11 +313,15 @@ private:
 	Seamless*		fOwner;
 	int32			fToken;
 	bool			fListed;
-	BRect			fFootprint;
+	bool			fRenkuFrame;
+	BRect			fFootprint;		// this window's frame, as last set
 	BRect			fR5Frame;		// R5's content frame
 	bool			fFromR5;
 	bool			fMinimized;		// here, as last asked
 	bool			fR5Minimized;	// as R5 showed it last
+	bool			fPending;		// a move/resize here R5 hasn't got
+	bool			fClosing;
+	bigtime_t		fUserUntil;
 	bigtime_t		fCreated;
 	char			fTitle[R5HOST_TITLE_MAX];
 	SeamlessView*	fView;
@@ -262,6 +351,9 @@ Seamless::Seamless(FrameMirror* mirror)
 	fArea(NULL),
 	fLock("seamless requests"),
 	fNextId(0),
+	fFrameMode(kFrameAuto),
+	fRenkuFrames(true),
+	fTransparent(false),
 	fSerial(0),
 	fListValid(false),
 	fListCount(0),
@@ -347,6 +439,7 @@ Seamless::Start()
 	get_thread_info(find_thread(NULL), &thread);
 	fArea->host_team = thread.team;
 	fArea->enabled = 1;
+	ChooseFrames();
 	fListValid = false;
 	fOrderCount = 0;
 	fLastActive = -1;
@@ -355,8 +448,10 @@ Seamless::Start()
 	fModeWidth = shared->seamless_width;
 	fModeHeight = shared->seamless_height;
 	fModeAsked = 0;
-	fprintf(stderr, "r5host: seamless mode on (%ux%u)\n",
-		(unsigned)fModeWidth, (unsigned)fModeHeight);
+	fprintf(stderr, "r5host: seamless mode on (%ux%u), %s frames%s\n",
+		(unsigned)fModeWidth, (unsigned)fModeHeight,
+		fRenkuFrames ? "Renku" : "R5",
+		fTransparent ? " on a composited desktop" : "");
 	return true;
 }
 
@@ -368,17 +463,115 @@ Seamless::Stop()
 		return;
 	Request(R5HOST_REQUEST_RESTORE_MODE, -1);
 	fArea->enabled = 0;
+	QuitWindows();
+	BAutolock lock(fLock);
+	fArea = NULL;
+	fprintf(stderr, "r5host: seamless mode off\n");
+}
+
+
+int32
+Seamless::FrameModeFor(const char* name)
+{
+	if (strcmp(name, "renku") == 0)
+		return kFrameRenku;
+	if (strcmp(name, "r5") == 0)
+		return kFrameR5;
+	return kFrameAuto;
+}
+
+
+const char*
+Seamless::FrameModeName(int32 mode)
+{
+	return mode == kFrameRenku ? "renku" : mode == kFrameR5 ? "r5" : "auto";
+}
+
+
+/*!	Auto: R5's own frames if Renku's desktop is composited (the window is
+	see-through outside R5's tab and border), else Renku's frames. Asked on
+	each switch into seamless mode. */
+void
+Seamless::ChooseFrames()
+{
+	bool composited = is_composited_desktop != NULL
+		&& is_composited_desktop();
+	fRenkuFrames = fFrameMode == kFrameRenku
+		|| (fFrameMode == kFrameAuto && !composited);
+	fTransparent = !fRenkuFrames && composited;
+}
+
+
+//!	The setting changed: the windows are made again, the other way.
+void
+Seamless::SetFrameMode(int32 mode)
+{
+	fFrameMode = mode;
+	if (fArea == NULL)
+		return;
+	QuitWindows();
+	ChooseFrames();
+	fListValid = false;
+	fOrderCount = 0;
+	fLastActive = -1;
+	fprintf(stderr, "r5host: %s frames%s\n", fRenkuFrames ? "Renku" : "R5",
+		fTransparent ? " on a composited desktop" : "");
+}
+
+
+void
+Seamless::QuitWindows()
+{
 	bool quitting = sQuitting;
 	sQuitting = true;
 	for (int32 i = 0; i < fWindowCount; i++) {
 		if (fWindows[i]->Lock())
-			fWindows[i]->Quit();
+			fWindows[i]->Close();
 	}
 	sQuitting = quitting;
 	fWindowCount = 0;
+}
+
+
+uint32
+Seamless::Outstanding()
+{
 	BAutolock lock(fLock);
-	fArea = NULL;
-	fprintf(stderr, "r5host: seamless mode off\n");
+	if (fArea == NULL)
+		return 0;
+	return fArea->request_head - fArea->request_tail;
+}
+
+
+/*!	Renku's frame for this window? Not for R5's menus and the like (feels
+	of R5's own, looks r5windows couldn't ask), which keep R5's look. */
+bool
+Seamless::UsesRenkuFrame(const r5host_window& window) const
+{
+	if (!fRenkuFrames || window.feel >= 1024)
+		return false;
+	switch (window.look) {
+		case B_TITLED_WINDOW_LOOK:
+		case B_DOCUMENT_WINDOW_LOOK:
+		case B_MODAL_WINDOW_LOOK:
+		case B_FLOATING_WINDOW_LOOK:
+		case B_BORDERED_WINDOW_LOOK:
+		case B_NO_BORDER_WINDOW_LOOK:
+			return true;
+	}
+	return false;
+}
+
+
+//!	The Renku window's frame: R5's content area, or all R5 draws.
+BRect
+Seamless::WindowFrame(const r5host_window& window) const
+{
+	if (UsesRenkuFrame(window)) {
+		return BRect(window.frame_left, window.frame_top, window.frame_right,
+			window.frame_bottom);
+	}
+	return Footprint(window);
 }
 
 
@@ -411,6 +604,9 @@ Seamless::Request(uint32 what, int32 token, int32 left, int32 top,
 	request.id = fNextId;
 	// atomic_add is a full barrier: the slot is written before the head.
 	atomic_add((int32*)&fArea->request_head, 1);
+	if ((int32)fArea->event_sem > 0)
+		release_sem((sem_id)fArea->event_sem);
+		// wakes r5windows at once (64-bit: it waits on it)
 	static bool debug = getenv("R5HOST_DEBUG") != NULL;
 	if (debug) {
 		fprintf(stderr, "r5host: request %u what %u token %d (%d %d)\n",
@@ -495,7 +691,7 @@ Seamless::Wanted(const r5host_window& window) const
 	if (fWorkspace >= 0 && fWorkspace < 32
 		&& (window.workspaces & (1UL << fWorkspace)) == 0)
 		return false;
-	BRect frame = Footprint(window);
+	BRect frame = WindowFrame(window);
 	return frame.IsValid() && frame.Width() > 0 && frame.Height() > 0;
 }
 
@@ -524,7 +720,7 @@ Seamless::Sync()
 		const r5host_window& info = fList[i];
 		if (!Wanted(info))
 			continue;
-		BRect frame = Footprint(info);
+		BRect frame = WindowFrame(info);
 		int32 index = FindWindow(info.token);
 		if (index < 0) {
 			if (fWindowCount == R5HOST_WINDOWS_MAX)
@@ -534,8 +730,23 @@ Seamless::Sync()
 			bool listed = info.feel == B_NORMAL_WINDOW_FEEL
 				&& info.look != B_NO_BORDER_WINDOW_LOOK
 				&& info.look != B_BORDERED_WINDOW_LOOK;
+			bool renkuFrame = UsesRenkuFrame(info);
 			SeamlessWindow* window = new SeamlessWindow(this, info, frame,
-				listed);
+				renkuFrame ? (window_look)info.look : B_NO_BORDER_WINDOW_LOOK,
+				listed, info.flags, renkuFrame);
+			if (fTransparent && !renkuFrame) {
+				// Only R5's frame and tab are drawn, the rest is clear.
+				window->SetFlags(window->Flags() | B_TRANSPARENT_WINDOW);
+				BRect body(info.frame_left - info.border_left,
+					info.frame_top - info.border_top,
+					info.frame_right + info.border_right,
+					info.frame_bottom + info.border_bottom);
+				BRect tab(info.tab_left, info.tab_top, info.tab_right,
+					info.tab_bottom);
+				body.OffsetBy(-frame.left, -frame.top);
+				tab.OffsetBy(-frame.left, -frame.top);
+				window->View()->SetShape(body, tab);
+			}
 			BCursor* cursor = make_r5_cursor(fMirror->Shared());
 			window->View()->SetViewCursor(cursor);
 			delete cursor;
@@ -561,7 +772,7 @@ Seamless::Sync()
 		if (seen[i])
 			continue;
 		if (fWindows[i]->Lock())
-			fWindows[i]->Quit();
+			fWindows[i]->Close();
 		fWindows[i] = fWindows[--fWindowCount];
 		seen[i] = seen[fWindowCount];
 	}
@@ -661,6 +872,12 @@ Seamless::Tick(bool refreshFrame)
 		changed = true;
 	}
 	UpdateCursor();
+	for (int32 i = 0; i < fWindowCount; i++) {
+		if (fWindows[i]->HasPending() && fWindows[i]->Lock()) {
+			fWindows[i]->FlushPending();
+			fWindows[i]->Unlock();
+		}
+	}
 	if (!changed)
 		return false;
 
