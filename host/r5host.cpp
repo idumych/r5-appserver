@@ -832,13 +832,13 @@ default_mode(uint32* width, uint32* height)
 		*height = h;
 		return;
 	}
-	// Room for the window's tab and borders.
+	// Room for the window's tab, borders and menu bar.
 	BRect screen = BScreen().Frame();
 	for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); i++) {
 		*width = kModes[i][0];
 		*height = kModes[i][1];
 		if (*width + 10 <= screen.Width() + 1
-			&& *height + 32 <= screen.Height() + 1)
+			&& *height + 52 <= screen.Height() + 1)
 			return;
 	}
 }

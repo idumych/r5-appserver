@@ -47,4 +47,4 @@ gcc -O2 -Wall -o build/r5shot host/r5shot.c
 g++ -O2 -Wall -Wno-multichar -o build/r5audio media/r5audio.cpp -lbe -lmedia
 gcc -O2 -Wall -o build/r5retag tools/r5retag.c
 gcc -O2 -Wall -o build/r5setup tools/r5setup.c
-gcc -O2 -Wall -o build/r5windump tests/r5windump.c
+g++ -x c++ -O2 -o build/r5windump tests/r5windump.c	# C99 loops: gcc 2.95 takes them as C++
